@@ -3,6 +3,16 @@
 本文件由 soia-meta-skill-release 在每次正式发版时自动更新，与 GitHub Release 同源；
 更早的版本演进见 git 提交历史与 GitHub Releases。
 
+## v2.13.0 — 2026-11-30
+
+dispatch：下线 agy 命令行派发通道（技能 2.8.0）。agy 无头调用容易触发账号风控；Antigravity 改走桌面端或经支持 ACP 的宿主应用驱动
+
+## 移除
+- feat(dispatch): drop agy CLI dispatch channel, slots and quota probe (2.8.0) (#171)
+
+## 维护
+- chore(release): open next train after v2.12.1 (#170)
+
 ## v2.12.1 — 2026-11-18
 
 dispatch：技能说明补多账号槽位、登录检测与各账号额度查看

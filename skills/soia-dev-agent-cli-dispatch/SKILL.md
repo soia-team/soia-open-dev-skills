@@ -1,13 +1,13 @@
 ---
 name: soia-dev-agent-cli-dispatch
-description: 派任务给外部 AI CLI 进程并核验模型、额度与产物；支持同一 CLI 多账号（账号槽位）、登录检测与各账号套餐/剩余额度查看，宿主内置 subagent 不用本技能。触发：派给 Codex/Pi/agy 等外部 CLI、多账号/切换账号、看额度/agy 账号
+description: 派任务给外部 AI CLI 进程并核验模型、额度与产物；支持同一 CLI 多账号槽位。宿主内置 subagent 不用本技能。触发：派给 Codex/Pi 等外部 CLI、多账号/切换账号、看额度
 dependencies:
   optional: [soia-meta-sync-skills]
-version: 2.7.1
+version: 2.8.0
 created_at: 2026-07-10 11:28:32
-updated_at: 2026-11-18 21:30:00
+updated_at: 2026-11-30 18:05:32
 created_by: claude opus 4.6
-updated_by: claude opus 5.5
+updated_by: grok 4.6
 ---
 
 # soia-dev-agent-cli-dispatch
@@ -19,10 +19,8 @@ updated_by: claude opus 5.5
 ### 这个技能可以做什么
 
 - **派给指定 CLI、自动选模：** 检查 CLI、认证、工作目录与权限后按该执行器规范启动，回报请求/实际模型、Token 与验证结果；自动选模只在本次预检里 `available` 且有验证证据的桶中选。说「把这个派给 Codex」即可；支持哪些 CLI 见 `references/supported-agents.yml`，路由判据见 `references/executor-routing.md`。
-- **同一 CLI 多账号（账号槽位）：** 每个账号是一个槽位（一组隔离登录态的环境变量，如 agy 用独立 `HOME`），派单 `--slot <名>` 指定或 `--rotate` 轮流，额度与用量按槽位分开记，不按剩余额度自动调度。登记与建槽位：`scripts/account_slots.py init`；详见 `references/account-slots.md`。
-- **查看各账号套餐与剩余额度（agy）：** `python3 scripts/agy_quota.py` 并行列出每个槽位的 5 小时 / 7 天剩余百分比与重置时间、AI credits 和可用模型，只读、不耗额度；套餐名 agy 不提供时标「CLI 不提供」。字段见 `references/account-slots.md`「查看各槽位额度（agy）」。
-- **登录检测与选账号：** `python3 scripts/agy_quota.py --pick --model <id> --rotate` 先检测不先问：未建槽位给 init 命令，未登录给确切的 `HOME=~/.agy-profiles/<槽位> agy` 命令（须本人在浏览器授权），已登录只汇报一行并自动跳过额度用尽、不含该模型的账号。
-- **agy / Gemini 4 显式派单：** 代码单默认 `gemini-4-argon-high`、日常小单 `gemini-4-hydrogen-<level>`，显式写 `--mode`；不同账号可见模型不同（如部分账号有 `gemini-4-carbon-*`）。见 `references/antigravity-cli.md`「派单默认」与「派单选择」。
+- **同一 CLI 多账号（账号槽位）：** 每个账号是一个槽位（一组隔离登录态的环境变量，如 Codex 用独立 `CODEX_HOME`、dsh 用独立 `DSH_HOME`），派单 `--slot <名>` 指定或 `--rotate` 轮流，额度与用量按槽位分开记，不按剩余额度自动调度。登记与建槽位：`scripts/account_slots.py init`；详见 `references/account-slots.md`。
+- **Antigravity 不经本技能派发：** agy 命令行无头调用容易触发账号风控被封，Owner 2026-11-30 起禁用。要用它就走桌面端，或经支持 ACP 的宿主应用（`agy acp`）由宿主驱动，不归本技能派发。
 - **批量或断点执行：** `scripts/run_matrix.py` 串行跑 case（可带 `slot`），逐项原子更新脱敏 manifest，中断后按 manifest 续跑。
 
 进程退出码 0 不等于模型或任务质量已验证；没有证据不开放新的自动路由。
@@ -108,8 +106,8 @@ permissions:
 - **实时额度逐桶探测并绑定模型**，产出 `quota_observations[]`（每项 `bucket`/`model`/`state`/`source`/`probed_at`/`reset_at`）；第 4 步选定后把 `selected_model`、`quota_scope_key`、`recommendation` 回填同一份报告。`auth_status=ok` 只证明凭据有效。可派的必要条件：认证可用，且选定模型那条 observation 为 `available`；选定桶 `exhausted`、`unknown`（含缺失）或 `auth_status != ok` 任一成立即不得 `proceed`。客户批准只覆盖费用与等待偏好，不能把 `unknown`/`exhausted` 改写成可用。字段、取值与探测来源顺序见 `references/dispatch-contract.md`「额度预检」，分桶执行的 CLI 见其 reference（如 `references/codex-cli.md` 额度分桶一节）。
 - **dsh 与 `availability: local_only` 条目**不走第 4 步的 `route_model.py`（其 `--executor` 不含 dsh），也不产出 `verified_auto`。云端还是本地只认派发前 `--dump-config` 解出的生效 provider/端点（只读非秘密字段；`--patch` 可能被 `settings.yaml` 覆盖，不作判据）：确认为本地 OpenAI 兼容端点才免额度门，仍须显式指定模型；云端是真实额度桶，必须有调用方提供、官方来源的 `state=available` 余额观测，否则 `hold`。两条分支与模型取证见 `references/dsh-cli.md` 开头。
 - 检查 workdir 存在、不是凭据/配置目录、有无未提交改动、是否与其他任务重叠。不可服务、认证阻断、额度不足或目录不安全即停，并给明确状态。
-- Antigravity 消费者通道与 Gemini 企业/API Key/Vertex 通道分开，不复制认证状态、不静默 alias。agy 1.5.7 起 headless 默认 Auto 模式，派单显式写 `--mode`。
-- **账号槽位**（同一 CLI 多账号）：不指定即 `default`（主登录）；指定用 `--slot <名>`，轮流用 `scripts/account_slots.py --rotate`，不按剩余额度自动调度。额度按账号分开：预检在该槽位环境下做，报告带 `slot`，`route_model.py`/`run_matrix.py` 传同一 `--slot`。agy 多账号**先检测不先问**：`scripts/agy_quota.py --pick` 判每个槽位（未建 / 未登录 / 可用），未登录给客户确切的 `HOME=~/.agy-profiles/<槽位> agy` 命令并说明须本人在浏览器授权、助手不能代登，客户说好了再检测；已登录直接工作，只报一行各槽位状态与本单槽位/模型；唯一会问的是两个槽位疑似同一账号，答案记下不再问。登记、建槽位、各 CLI 隔离方式与额度查看见 `references/account-slots.md`。
+- Gemini 企业/API Key/Vertex 通道与已停用的消费者 Google OAuth 分开，不复制认证状态、不静默 alias。Antigravity 不经本技能派发（agy 无头调用易触发账号风控；Owner 2026-11-30 起禁用），要用走桌面端或 ACP 宿主。
+- **账号槽位**（同一 CLI 多账号）：不指定即 `default`（主登录）；指定用 `--slot <名>`，轮流用 `scripts/account_slots.py --rotate`，不按剩余额度自动调度。额度按账号分开：预检在该槽位环境下做，报告带 `slot`，`route_model.py`/`run_matrix.py` 传同一 `--slot`。登记、建槽位与各 CLI 隔离方式见 `references/account-slots.md`。
 
 ### 4. 选模型与推理档（消费第 3 步的可用桶）
 
@@ -171,7 +169,7 @@ python3 scripts/route_model.py --executor <agent-id> --complexity <easy|medium|h
 | 认领字段与可抓取前沿 | `references/claim-protocol.md` |
 | 模型与价格运行时事实源 | `references/model-catalog.yml` |
 | 长任务判活、有界等待与退出归类 | `references/executor-watch.md`、`scripts/executor_watch.py` |
-| 账号槽位（多账号隔离、指定/轮流）与 agy 各槽位套餐/额度/模型 | `references/account-slots.md`、`scripts/account_slots.py`、`scripts/agy_quota.py` |
+| 账号槽位（多账号隔离、指定/轮流） | `references/account-slots.md`、`scripts/account_slots.py` |
 | 用量记录、本地聚合与 Jev 推荐输入 | `references/usage-records.md`、`scripts/usage_record.py`、`scripts/usage_aggregate.py` |
 | codex 会话 ID、实际模型、用量与续接 | `references/codex-cli.md`「会话取证与续接」、`scripts/codex_session_info.py` |
 | dsh 会话模型、子代理与用量取证（会话格式 v3/v4，需系统 `zstd`） | `scripts/dsh_session_usage.py` |

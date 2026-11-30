@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # @created_by openai/gpt-5
 # @created_at 2026-07-10 17:58:15
-# @modified_by anthropic/claude-opus-5-5
-# @modified_at 2026-11-18 17:00:00
-# @version 0.5.0
+# @modified_by grok 4.6
+# @modified_at 2026-11-30 18:12:10
+# @version 0.5.1
 # @description Select a verified executor model and reasoning effort from model-catalog.yml.
-# @changelog 0.5.0: account slots -- a precheck report may name the `slot` (account) it probed; --slot must match it (missing = default login) and the receipt carries selected_slot. 0.4.2: selftest guards that gpt-6.1-sol (registered available, empty routing_profile) is never auto-selected and does not displace gpt-6-sol. 0.4.1: selftest covers claude-sonnet-5-5 auto-routing (preferred over claude-sonnet-5 only when its own bucket is observed available). 0.4.0: Quota evidence is re-validated inside route_model (a copied kind string is not a credential): auth/source/probed_at/model/bucket checks run on every library call, unknown catalog models and unparseable probe times are rejected per row, an observation with bucket=unknown never authorizes and catalog quota_scope_keys are no longer injected as observed scopes, and selected_observation is chosen to match the bound model+scope instead of the first same-model row.
+# @changelog 0.5.1: drop agy from --executor choices after Owner disabled agy CLI dispatch; unknown-executor selftest still asserts agy has no catalog candidates. 0.5.0: account slots -- a precheck report may name the `slot` (account) it probed; --slot must match it (missing = default login) and the receipt carries selected_slot. 0.4.2: selftest guards that gpt-6.1-sol (registered available, empty routing_profile) is never auto-selected and does not displace gpt-6-sol. 0.4.1: selftest covers claude-sonnet-5-5 auto-routing (preferred over claude-sonnet-5 only when its own bucket is observed available). 0.4.0: Quota evidence is re-validated inside route_model (a copied kind string is not a credential): auth/source/probed_at/model/bucket checks run on every library call, unknown catalog models and unparseable probe times are rejected per row, an observation with bucket=unknown never authorizes and catalog quota_scope_keys are no longer injected as observed scopes, and selected_observation is chosen to match the bound model+scope instead of the first same-model row.
 """Mechanically route an executor family to a verified model/effort pair.
 
 The live-quota precheck is mandatory evidence, not a post-hoc check: a route
@@ -1011,10 +1011,10 @@ def run_selftest() -> int:
     checks.append(("pi medium blocks without task-quality evidence", pi_medium_error is not None))
     _, claude_hard_error = route("claude", "hard", quota_evidence=claude_sonnet)
     checks.append(("no verified claude hard candidate blocks", claude_hard_error is not None))
-    _, agy_error = route("agy", "easy")
-    checks.append(("agy blocks without verified catalog candidate", agy_error is not None))
-    _, agy_gemini_error = route("agy", "easy", "gemini-3.5-flash")
-    checks.append(("agy rejects Gemini API catalog ids even when explicitly requested", agy_gemini_error is not None))
+    _, unknown_executor_error = route("agy", "easy")
+    checks.append(("unknown executor without catalog candidates blocks", unknown_executor_error is not None))
+    _, unknown_explicit_error = route("agy", "easy", "gemini-3.5-flash")
+    checks.append(("unknown executor rejects explicit catalog ids from other providers", unknown_explicit_error is not None))
     _, unknown_model_error = route("codex", "medium", "gpt-9-unknown", quota_evidence=codex_terra)
     checks.append(("explicit model outside the catalog blocks", unknown_model_error is not None))
     _, bad_complexity_error = route("codex", "extreme", quota_evidence=codex_terra)
@@ -1549,7 +1549,7 @@ def run_selftest() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--executor", choices=["codex", "claude", "agy", "gemini", "kimi", "opencode", "qwen", "pi"])
+    parser.add_argument("--executor", choices=["codex", "claude", "gemini", "kimi", "opencode", "qwen", "pi"])
     parser.add_argument("--complexity", choices=["easy", "medium", "hard"])
     parser.add_argument("--model")
     parser.add_argument("--reasoning")

@@ -393,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--idle-limit", type=float, default=900, help="seconds without CPU or log growth before 'stalled'")
             p.add_argument("--timeout", type=float, help="overall wall-clock limit in seconds")
     c = sub.add_parser("classify")
-    c.add_argument("--executor", required=True, choices=["dsh", "codex", "claude", "pi", "agy", "qoder", "other"])
+    c.add_argument("--executor", required=True, choices=["dsh", "codex", "claude", "pi", "qoder", "other"])
     c.add_argument("--stdout")
     c.add_argument("--stderr")
     c.add_argument("--last-message", help="codex -o file or the executor's final message")

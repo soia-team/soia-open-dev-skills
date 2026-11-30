@@ -2,13 +2,13 @@
 # This is not a credential file. Keep mutable support facts here; prose should link here instead of copying the matrix.
 schema_version: 1
 config_template: assets/config.example.yml
-updated_at: "2026-11-18"
+updated_at: "2026-11-30"
 skill:
   name: soia-dev-agent-cli-dispatch
   display_name: "Dev Agent CLI Dispatch"
-  version: "2.7.1"
-  purpose: "将编码、审查、分析、研究、文档和内容任务派发给外部 AI CLI，支持同一 CLI 多账号槽位与各账号额度查看，并回传模型、用量与成本证据。"
-  triggers: [派活给外部 AI, 调用 DeepCode/Pi/agy, 多 CLI 派发, 多账号/切换账号, 看 agy 账号额度]
+  version: "2.8.0"
+  purpose: "将编码、审查、分析、研究、文档和内容任务派发给外部 AI CLI，支持同一 CLI 多账号槽位，并回传模型、用量与成本证据。"
+  triggers: [派活给外部 AI, 调用 DeepCode/Pi, 多 CLI 派发, 多账号/切换账号]
 usage:
   prerequisites: [目标工作目录, 已安装的目标 CLI, provider 自己的登录态, 本次实时额度预检报告]
   auto_route:
@@ -25,7 +25,7 @@ supported_workflows:
     label: "简单编码与轻分析"
     complexity: easy
     dispatch_mode: automatic_or_explicit
-    recommended_executors: [pi, codex, claude, agy]
+    recommended_executors: [pi, codex, claude]
     verified_auto_route: "pi/deepseek-flash@low"
     status: smoke_tested_for_pi
     suitable_for: [小范围 bug 修复, 简单脚本, 配置修改, 测试与 lint, 摘要, 分类, 提取, 翻译]
@@ -34,7 +34,7 @@ supported_workflows:
     label: "中等编码、验证与小范围重构"
     complexity: medium
     dispatch_mode: explicit_or_partial_auto
-    recommended_executors: [codex, claude, agy, kimi, pi]
+    recommended_executors: [codex, claude, kimi, pi]
     verified_auto_route: null
     status: partial_or_pending_benchmark
     suitable_for: [多文件实现, build/verify, 小范围重构, 常规 diff review]
@@ -52,7 +52,7 @@ supported_workflows:
     label: "文档、研究与内容生产"
     complexity: easy_or_medium
     dispatch_mode: explicit_only
-    recommended_executors: [agy, gemini, qwen, opencode, pi, deepcode]
+    recommended_executors: [gemini, qwen, opencode, pi, deepcode]
     verified_auto_route: null
     status: executor_template_or_pending_benchmark
     suitable_for: [文档草稿, 资料总结, 结构化提取, 内容改写]
@@ -107,26 +107,6 @@ agents:
     # session 文件的 totalTokens 为单轮上下文峰值口径（非累计消耗）；成本真源为 provider 官方控制台/账单。
     auto_routing: []
     reference: references/dsh-cli.md
-  agy:
-    command: agy
-    dispatch_supported: true
-    matrix_supported: true
-    verification_status: availability_discovered
-    prompt_transport: argument
-    # -p 支持 --output-format text|json|stream-json；多轮用 --input-format stream-json；长会话/权限回传用 `agy acp`。
-    structured_output: stream_json
-    model_integrity: requested_label_in_log
-    usage_evidence: tokens_without_cost
-    # Owner 2026-11-18：外部执行改走 agy；只作显式派发默认，不进自动路由（无任务质量评测）。
-    explicit_defaults:
-      code: gemini-4-argon-high
-      everyday_small: gemini-4-hydrogen-medium
-    checked_at: "2026-11-18"
-    checked_cli_version: "1.5.10"
-    # 多账号：槽位用独立 HOME（已实测）；各槽位额度用 scripts/agy_quota.py 只读查看。见 references/account-slots.md。
-    account_slot_env: HOME
-    auto_routing: []
-    reference: references/antigravity-cli.md
   gemini:
     command: gemini
     dispatch_supported: true

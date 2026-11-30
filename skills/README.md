@@ -15,7 +15,7 @@
 
 | Skill | Description | Default Prompt |
 |---|---|---|
-| [`soia-dev-agent-cli-dispatch`](./soia-dev-agent-cli-dispatch/) | Host-agnostic external AI model/CLI dispatch for coding, review, analysis, research, documentation, and content tasks, with explicit or automatic model/reasoning selection, Token/cost receipts, model-integrity checks, qu... | Use soia-dev-agent-cli-dispatch to send this task to an external AI agent/CLI (any executor listed in references/supported-agents.yml), keeping Antigravity consumer auth separate from Gemini enterprise/API-key/Vertex lanes, honoring explicit model/reasoning choices or verified auto-routing, then report requested vs actual model, detailed Token usage, API-equivalent cost, validation evidence, and recovery state. |
+| [`soia-dev-agent-cli-dispatch`](./soia-dev-agent-cli-dispatch/) | Host-agnostic external AI CLI dispatch with model/reasoning selection, Token/cost receipts, quota precheck, multi-account slots, and resumable runs. | Use soia-dev-agent-cli-dispatch to send this task to an external AI agent/CLI listed in references/supported-agents.yml, honoring explicit model/reasoning choices or verified auto-routing, then report requested vs actual model, detailed Token usage, API-equivalent cost, validation evidence, and recovery state. |
 | [`soia-dev-audit-ui`](./soia-dev-audit-ui/) | 分别验证界面技术行为与 UX 视觉质量，只报告可定位的问题 | 使用 $soia-dev-audit-ui 处理当前请求，保留已批准约束并说明实际证据与未验证范围。 |
 | [`soia-dev-design-ui`](./soia-dev-design-ui/) | 围绕用户任务设计信息结构、交互状态与视觉，保持已批准样式 | 使用 $soia-dev-design-ui 处理当前请求，保留已批准约束并说明实际证据与未验证范围。 |
 | [`soia-dev-enforce-coding-protocol`](./soia-dev-enforce-coding-protocol/) | 用短协议约束工程范围与验证，按实际风险加检查，不另起流程。 | 请用 $soia-dev-enforce-coding-protocol 约束本次改动的范围与验证。 |

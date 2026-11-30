@@ -28,7 +28,7 @@
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `case_id` | 是 | 本次调用在批次内的唯一标识 |
-| `provider` | 是 | `openai` / `anthropic` / `google` / `deepseek` / `antigravity` / 其他；`agy` 使用 `antigravity`，不要按底层模型厂商套 API 价 |
+| `provider` | 是 | `openai` / `anthropic` / `google` / `deepseek` / 其他；不要按底层模型厂商套订阅通道的 API 价 |
 | `executor` | 是 | 见上文 `executor_cli` |
 | `model` | 是 | `requested_model`；未显式指定时按「自动路由」选型后再填入 |
 | `billing_class` | 否 | `subscription` / `metered_api` / `local` / `unknown`；按本次实际调用通道记录，无法确认时用 `unknown` |
@@ -189,7 +189,7 @@ reviewer 派发同样受额度预检约束：报告必须授权 reviewer 模型�
    - `codex`：stdout 头部若有 `model: xxx` 行，与 `requested_model` 不一致时，状态标记为 `fallback_or_downgrade`（`scripts/run_matrix.py::detect_actual_model` 已实现，只扫描 stdout 前 2000 字符内的 `model:` 行）。
    - `claude`：**P4（2026-07-10）更新**——纯文本模式（`cmd_template` 不含 `--output-format json`）下 headless 输出仍然**没有**可靠的模型回显机制，任何成功调用一律标记 `actual_model_unverified`，**不允许**因为"看起来跑成功了"就报告为 `passed`。但当 `cmd_template` 显式带 `--output-format json`（或 `--output-format=json`）时，`scripts/run_matrix.py::detect_actual_model` 会解析 stdout JSON 的 `modelUsage`（键名即模型 id）或顶层 `model` 字段作为 `actual_model`，与 `requested_model` 比对后可以正常判定 `passed` / `fallback_or_downgrade`，不再一律 `actual_model_unverified`。比对前会先剥离两种已在真实 CLI（2.1.206，2026-07-10 实测验证，非猜测）上观察到的修饰后缀：不带 `--model` 时回显可能带方括号执行模式后缀（如 `claude-opus-4-8[1m]`）；用短别名（如 `haiku`）请求时回显可能带日期后缀（如 `claude-haiku-4-5-20251001`）；显式传完整 catalog `model_id`（如 `claude-haiku-4-5`）时回显通常精确匹配、无后缀。stdout 不是合法 JSON 时仍然回退到 `actual_model_unverified`，不假装已验证。细节与原始验证 payload 见 `reports/benchmark-2026-07-10.md`。**2026-09-02（CLI 2.1.257）补充三条**：(a) `--output-format stream-json` 的 `type=system` 事件可能带 `original_model`/`fallback_model`，出现即判 `fallback_or_downgrade`，`actual_model` 取 `fallback_model`——json 模式看不到该事件；(b) `modelUsage` 恒含 CLI 自身的辅助模型（`claude-haiku-4-5-20251001`，登记在 catalog `providers.anthropic.auxiliary_models`），多键时必须先排除辅助模型再取剩余唯一键，剩余 0 个或多于 1 个一律 `actual_model_unverified`；单键 map 不做排除，因为直接派发 haiku 本身是合法场景；(c) stderr 命中 `[claude-code:unrecognized_model]` 判 `unsupported` 并保留原文。证据见 `reports/claude-model-probe-2026-09-02.md`。
    - `pi`：调用必须使用 `--mode json`。`scripts/run_matrix.py` 从最终 assistant `message_end` 读取 `message.model` 和结构化 `usage`；模型叶子名与请求不一致时标记 `fallback_or_downgrade`，缺少 JSONL 模型证据时标记 `actual_model_unverified`。2026-08-04 已用 Pi 0.83.0 + `deepseek-v4-flash@low` 实测，边界见 `references/pi-cli.md`。
-   - 其他执行器（agy/gemini/kimi/opencode/qwen）：Phase 1 未实现模型回显检测，`notes` 会如实写明"model-echo verification is not implemented for this executor"，不假装已覆盖。
+   - 其他执行器（gemini/kimi/opencode/qwen）：Phase 1 未实现模型回显检测，`notes` 会如实写明"model-echo verification is not implemented for this executor"，不假装已覆盖。
 3. **宿主模型变化**：`host_ai` 自身运行在哪个底层模型上，属于**仅可观测、不可控**的信息——本技能不能对宿主自己的模型完整性做强制门禁。如果宿主环境暴露了自身模型标识，记录下来即可；拿不到就写 `unknown`，不要推断。
 4. **能力限制声明**：任何一次 Model Integrity Gate 判定为 `actual_model_unverified` 或 `fallback_or_downgrade` 的调用，最终回执必须包含这次判定，不能只在内部日志里留痕、对客户只报"完成"。
 5. **严格版本别名**：方括号执行模式后缀可以剥离；日期版模型标识不得通用截断，只能通过 catalog 的 `actual_model_aliases` 显式映射。未登记的日期版本必须判为 mismatch，防止真实换模被归一化掩盖。

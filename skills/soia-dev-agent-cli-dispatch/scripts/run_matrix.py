@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # @created_by unknown
 # @created_at unknown
-# @modified_by claude opus 5.5
-# @modified_at 2026-11-18 16:50:00
-# @version 0.8.0
+# @modified_by grok 4.6
+# @modified_at 2026-11-30 18:12:10
+# @version 0.8.1
 # @description Run resumable external AI dispatch matrices with usage, integrity evidence, and user-owned state storage.
-# @changelog 0.8.0: optional account slot per case (`slot` / --slot) applies the slot's env overrides and scopes quota per slot. 0.7.0: Block quota by the real quota scope (declared bucket, else executor:model) instead of by provider, so an exhausted bucket no longer defers the same provider's other buckets.
+# @changelog 0.8.1: drop agy from VERSION_COMMANDS and slot selftests after Owner disabled agy CLI dispatch. 0.8.0: optional account slot per case (`slot` / --slot) applies the slot's env overrides and scopes quota per slot. 0.7.0: Block quota by the real quota scope (declared bucket, else executor:model) instead of by provider, so an exhausted bucket no longer defers the same provider's other buckets.
 """Resumable, strictly-serial executor for a model/executor dispatch matrix.
 
 Phase 1 scope: this script is built and self-tested against mock commands
@@ -144,7 +144,6 @@ CLAUDE_MODEL_BRACKET_SUFFIX_RE = re.compile(r"\[[^\[\]]*\]$")
 VERSION_COMMANDS = {
     "codex": ["codex", "--version"],
     "claude": ["claude", "--version"],
-    "agy": ["agy", "--version"],
     "gemini": ["gemini", "--version"],
     "kimi": ["kimi", "--version"],
     "opencode": ["opencode", "--version"],
@@ -1681,14 +1680,14 @@ def run_selftest() -> int:
     check("parse_tokens: pi JSONL total", parse_tokens("pi", pi_helper_payload) == 17)
     check("detect_actual_model: pi JSONL message.model", detect_actual_model("pi", pi_helper_payload) == "deepseek-v4-flash")
     check(
-        "agy preflight command is version-only and never sends a prompt",
-        VERSION_COMMANDS.get("agy") == ["agy", "--version"],
-        str(VERSION_COMMANDS.get("agy")),
+        "agy is not a dispatch executor",
+        "agy" not in VERSION_COMMANDS,
+        str(VERSION_COMMANDS),
     )
-    check("parse_tokens: agy usage stays unavailable", parse_tokens("agy", "tokens used\n42") is None)
+    check("parse_tokens: dsh usage stays unavailable", parse_tokens("dsh", "tokens used\n42") is None)
     check(
-        "detect_actual_model: agy has no fabricated model echo",
-        detect_actual_model("agy", "Gemini 3.5 Flash (Medium)") is None,
+        "detect_actual_model: dsh has no fabricated model echo",
+        detect_actual_model("dsh", "Gemini 3.5 Flash (Medium)") is None,
     )
     check(
         "detect_actual_model: codex model line",
@@ -1755,21 +1754,21 @@ def run_selftest() -> int:
         slot_config = {
             "schema_version": 1,
             "slots": {
-                "acct2": {"cli": "agy", "env": {"HOME": str(tmp_path / "profiles" / "{slot}")}},
-                "acct3": {"cli": "agy", "env": {"HOME": str(tmp_path / "profiles" / "{slot}")}},
+                "acct2": {"cli": "dsh", "env": {"DSH_HOME": str(tmp_path / "profiles" / "{slot}")}},
+                "acct3": {"cli": "dsh", "env": {"DSH_HOME": str(tmp_path / "profiles" / "{slot}")}},
                 "work": {"cli": "codex", "env": {"CODEX_HOME": str(tmp_path / "codex-work")}},
             },
         }
-        echo_home = "printf 'home=%s\\n' \"$HOME\""
+        echo_home = "printf 'dsh_home=%s\\n' \"$DSH_HOME\""
         quota_cmd2 = "printf 'error: usage_limit reached for this account\\n'; exit 1"
         slot_cases = [
-            {"case_id": "s1-acct2-quota", "provider": "google", "executor": "agy", "model": "gemini-4-argon-high",
+            {"case_id": "s1-acct2-quota", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
              "slot": "acct2", "cmd_template": quota_cmd2},
-            {"case_id": "s2-acct2-same-bucket", "provider": "google", "executor": "agy", "model": "gemini-4-argon-high",
+            {"case_id": "s2-acct2-same-bucket", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
              "slot": "acct2", "cmd_template": echo_home},
-            {"case_id": "s3-acct3-same-model", "provider": "google", "executor": "agy", "model": "gemini-4-argon-high",
+            {"case_id": "s3-acct3-same-model", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
              "slot": "acct3", "cmd_template": echo_home},
-            {"case_id": "s4-default-slot", "provider": "google", "executor": "agy", "model": "gemini-4-argon-high",
+            {"case_id": "s4-default-slot", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
              "cmd_template": echo_home},
         ]
         slot_cases_path = tmp_path / "cases.json"
@@ -1782,21 +1781,21 @@ def run_selftest() -> int:
         )
         sb = {c["case_id"]: c for c in slot_manifest["cases"]}
         check("slot: case records the slot name", sb["s1-acct2-quota"].get("slot") == "acct2" and sb["s4-default-slot"].get("slot") == "default")
-        check("slot: quota scope is per slot", sb["s1-acct2-quota"].get("quota_scope_key") == "agy:gemini-4-argon-high@acct2")
+        check("slot: quota scope is per slot", sb["s1-acct2-quota"].get("quota_scope_key") == "dsh:deepseek-flash@acct2")
         check("slot: exhausted acct2 defers only acct2", sb["s2-acct2-same-bucket"]["status"] == "pending_quota"
               and sb["s3-acct3-same-model"]["status"] != "pending_quota", sb["s3-acct3-same-model"]["status"])
         manifest_text = (tmp_path / "manifest" / "manifest.json").read_text(encoding="utf-8")
         check("slot: manifest keeps no slot env values", str(tmp_path / "profiles") not in manifest_text)
-        check("slot: default slot has no quota suffix", sb["s4-default-slot"].get("quota_scope_key") == "agy:gemini-4-argon-high")
+        check("slot: default slot has no quota suffix", sb["s4-default-slot"].get("quota_scope_key") == "dsh:deepseek-flash")
         expected_home = str(tmp_path / "profiles" / "acct3")
-        env_probe = run_one_case({"case_id": "probe", "executor": "agy", "model": "m", "slot": "acct3",
-                                  "cmd_template": f"test \"$HOME\" = {shlex.quote(expected_home)}"},
-                                 None, 30, env=account_slots.apply_env(None, {"HOME": expected_home}))
+        env_probe = run_one_case({"case_id": "probe", "executor": "dsh", "model": "m", "slot": "acct3",
+                                  "cmd_template": f"test \"$DSH_HOME\" = {shlex.quote(expected_home)}"},
+                                 None, 30, env=account_slots.apply_env(None, {"DSH_HOME": expected_home}))
         check("slot: env override reaches the executor process", env_probe["status"] == "passed")
         mismatch_blocked = False
         try:
             run_matrix(
-                cases=[{"case_id": "bad", "executor": "agy", "model": "m", "slot": "work", "cmd_template": "true"}],
+                cases=[{"case_id": "bad", "executor": "dsh", "model": "m", "slot": "work", "cmd_template": "true"}],
                 run_id="selftest-slot-mismatch", manifest_dir=tmp_path / "manifest2", cases_path=slot_cases_path,
                 resume=False, host_ai="selftest-host", skill_source_path="x", timeout_seconds=30, config=slot_config,
             )
@@ -1804,7 +1803,7 @@ def run_selftest() -> int:
             mismatch_blocked = not (tmp_path / "manifest2" / "manifest.json").exists()
         check("slot: slot of another cli is refused before any case runs", mismatch_blocked)
         default_cli_slot = run_matrix(
-            cases=[{"case_id": "d1", "executor": "agy", "model": "m", "cmd_template": echo_home}],
+            cases=[{"case_id": "d1", "executor": "dsh", "model": "m", "cmd_template": echo_home}],
             run_id="selftest-slot-default", manifest_dir=tmp_path / "manifest3", cases_path=slot_cases_path,
             resume=False, host_ai="selftest-host", skill_source_path="x", timeout_seconds=30,
             config=slot_config, default_slot="acct2",

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # @created_by claude opus 4.6
 # @created_at 2026-08-04 11:43:03
-# @modified_by anthropic/claude-fable-5
-# @modified_at 2026-08-20 11:15:00
-# @version 0.2.1
+# @modified_by grok 4.6
+# @modified_at 2026-11-30 18:12:10
+# @version 0.2.2
 # @description Validate the public supported-agents YAML without third-party YAML dependencies.
-# @changelog Add dsh to the expected agent registry.
+# @changelog 0.2.2: drop agy from EXPECTED_AGENTS after Owner disabled agy CLI dispatch. 0.2.1: Add dsh to the expected agent registry.
 """Validate supported-agents.yml and its referenced files."""
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import catalog_lib  # noqa: E402
 
 
 EXPECTED_AGENTS = {
-    "codex", "claude", "pi", "dsh", "agy", "gemini", "kimi", "opencode", "qwen", "qodercli", "deepcode"
+    "codex", "claude", "pi", "dsh", "gemini", "kimi", "opencode", "qwen", "qodercli", "deepcode"
 }
 EXPECTED_WORKFLOWS = {
     "easy-code-and-analysis", "medium-code-and-review",

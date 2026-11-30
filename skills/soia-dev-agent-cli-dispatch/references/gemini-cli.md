@@ -3,11 +3,11 @@
 ## 认证通道边界
 
 - 自 2026-06-18 起，Gemini CLI 的消费者 Google OAuth 已停止服务；浏览器
-  显示认证成功后仍可能被产品服务端拒绝。消费者账号改用独立的 `agy`，见
-  `antigravity-cli.md`。
+  显示认证成功后仍可能被产品服务端拒绝。消费者 Google 账号不要走本技能的
+  `gemini` 派发。
 - Gemini Code Assist Standard/Enterprise、Gemini API Key 和 Vertex AI 仍是
-  受支持路径，继续使用 `gemini`。不得因为消费者迁移而卸载 CLI、删除配置、
-  alias 到 `agy`，或改写这些通道。
+  受支持路径，继续使用 `gemini`。不得因为消费者通道停用而卸载 CLI、删除配置、
+  或改写这些通道。
 - 诊断时只报告 auth 类型与状态，不读取或输出 token、API Key、OAuth URL/state
   或完整认证文件。
 

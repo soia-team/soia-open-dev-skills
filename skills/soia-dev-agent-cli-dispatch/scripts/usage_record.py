@@ -839,9 +839,9 @@ def run_selftest() -> int:
 
     try:
         slot_manifest = {"run_id": "selftest-slots", "cases": [
-            {"case_id": "s1", "executor": "agy", "slot": "acct2", "requested_model": "gemini-4-argon-high", "status": "failed",
+            {"case_id": "s1", "executor": "dsh", "slot": "acct2", "requested_model": "deepseek-flash", "status": "failed",
              "started_at": "2026-11-18T01:00:00Z", "completed_at": "2026-11-18T01:01:00Z"},
-            {"case_id": "s2", "executor": "agy", "requested_model": "gemini-4-argon-high", "status": "failed",
+            {"case_id": "s2", "executor": "dsh", "requested_model": "deepseek-flash", "status": "failed",
              "started_at": "2026-11-18T02:00:00Z", "completed_at": "2026-11-18T02:01:00Z"},
         ]}
         slot_records = from_manifest(slot_manifest, billing_class="subscription")

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # @created_by claude opus 5.5
 # @created_at 2026-11-18 16:10:00
-# @modified_by claude opus 5.5
-# @modified_at 2026-11-18 16:10:00
-# @version 0.2.0
+# @modified_by grok 4.6
+# @modified_at 2026-11-30 18:05:32
+# @version 0.3.0
 # @description Resolve per-CLI account slots (env overrides that isolate a login) by name or rotation.
-# @changelog 0.2.0: `init` creates a slot's isolated home and links non-credential caches; `confirm` records whether two slots are the same account. 0.1.0: first version; slots live in the private config, never in the repository.
+# @changelog 0.3.0: drop agy slot templates after Owner disabled agy CLI dispatch. 0.2.0: `init` creates a slot's isolated home and links non-credential caches; `confirm` records whether two slots are the same account. 0.1.0: first version; slots live in the private config, never in the repository.
 """Account slots: one slot = a set of environment overrides for one CLI.
 
-A slot isolates a CLI's login state (for example agy with its own ``HOME``)
+A slot isolates a CLI's login state (for example dsh with its own ``DSH_HOME``)
 so several accounts of the same CLI can be dispatched side by side. Slots are
 declared in the optional private config (``slots:`` and ``slot_rotation:``,
 see assets/config.example.yml); this script never reads, copies or prints a
@@ -19,12 +19,12 @@ credential, and it never picks a slot by remaining quota. Selection is only:
   only the last slot name per CLI in ``<state>/slots/rotation.json``.
 
 Usage:
-    python3 account_slots.py list [--cli agy] [--json]
-    python3 account_slots.py resolve --cli agy --slot acct2 [--format json|shell]
-    python3 account_slots.py resolve --cli agy --rotate [--peek]
-    python3 account_slots.py exec --cli agy --slot acct2 -- agy models
-    python3 account_slots.py init --cli agy --slot acct4 [--dry-run]
-    python3 account_slots.py confirm --cli agy --slots acct2 acct3 --distinct|--same
+    python3 account_slots.py list [--cli dsh] [--json]
+    python3 account_slots.py resolve --cli dsh --slot acct2 [--format json|shell]
+    python3 account_slots.py resolve --cli dsh --rotate [--peek]
+    python3 account_slots.py exec --cli dsh --slot acct2 -- dsh --help
+    python3 account_slots.py init --cli dsh --slot acct4 [--dry-run]
+    python3 account_slots.py confirm --cli dsh --slots acct2 acct3 --distinct|--same
     python3 account_slots.py --selftest
 """
 
@@ -59,13 +59,13 @@ ROTATION_FILE = Path("slots") / "rotation.json"
 IDENTITY_FILE = Path("slots") / "identity.json"
 
 # Default isolated-home template per CLI for `init` when the slot is not declared yet.
-DEFAULT_SLOT_ENV = {"agy": {"HOME": "~/.agy-profiles/{slot}"}}
-# Non-credential config and caches that `init` links back to the real home when
-# they exist there (git/npm/pnpm/playwright and the ~/.local bin dir).
-DEFAULT_LINKS = {
-    "agy": [".gitconfig", ".npmrc", ".npm-global", ".cache", ".local",
-            "Library/pnpm", "Library/Caches/ms-playwright"],
+DEFAULT_SLOT_ENV = {
+    "dsh": {"DSH_HOME": "~/.dsh-profiles/{slot}"},
+    "codex": {"CODEX_HOME": "~/.codex-profiles/{slot}"},
 }
+# Non-credential config and caches that `init` links back to the real home when
+# they exist there. Empty by default: these CLIs isolate a config home, not `$HOME`.
+DEFAULT_LINKS: dict[str, list[str]] = {}
 # Never linked: they hold logins or keys, which a slot exists to keep apart.
 NEVER_LINK = re.compile(
     r"^(?:\.gemini|\.codex|\.claude|\.ssh|\.gnupg|\.netrc|\.git-credentials|\.aws|\.docker|\.kube|"
@@ -75,7 +75,6 @@ NEVER_LINK = re.compile(
 # How each CLI isolates its login. `verified` is the evidence strength of the
 # isolation itself, not of any account; see references/account-slots.md.
 ISOLATION = {
-    "agy": {"env": "HOME", "verified": "verified_2026-11-18"},
     "codex": {"env": "CODEX_HOME", "verified": "unverified"},
     "claude": {"env": "CLAUDE_CONFIG_DIR", "verified": "unverified"},
     "dsh": {"env": "DSH_HOME", "verified": "partial_2026-09-25"},
@@ -484,76 +483,77 @@ def run_selftest() -> int:
             return True
         return False
 
-    executors = {"agy", "codex", "claude", "dsh"}
+    executors = {"codex", "claude", "dsh"}
     home = Path("selftest-home")
     config = {
         "schema_version": 1,
         "slots": {
-            "acct2": {"cli": "agy", "env": {"HOME": "~/.agy-profiles/{slot}"}, "note": "second consumer account"},
-            "acct3": {"cli": "agy", "env": {"HOME": "{home}/.agy-profiles/{slot}"}},
+            "acct2": {"cli": "dsh", "env": {"DSH_HOME": "~/.dsh-profiles/{slot}"}, "note": "second local profile"},
+            "acct3": {"cli": "dsh", "env": {"DSH_HOME": "{home}/.dsh-profiles/{slot}"}},
             "work": {"cli": "codex", "env": {"CODEX_HOME": "~/.codex-work"}},
         },
-        "slot_rotation": {"agy": ["default", "acct2", "acct3"]},
+        "slot_rotation": {"dsh": ["default", "acct2", "acct3"]},
     }
     slots = load_slots(config, executors)
     check("declared slots load", set(slots) == {"acct2", "acct3", "work"})
-    default = resolve_slot(config, "agy", None, home=home, executors=executors)
+    default = resolve_slot(config, "dsh", None, home=home, executors=executors)
     check("no slot means default login with no override", default["slot"] == "default" and default["env"] == {})
-    acct2 = resolve_slot(config, "agy", "acct2", home=home, executors=executors)
+    acct2 = resolve_slot(config, "dsh", "acct2", home=home, executors=executors)
     check("~ and {slot} render against the real home",
-          acct2["env"] == {"HOME": str(home / ".agy-profiles" / "acct2")} and acct2["display_env"] == {"HOME": "~/.agy-profiles/acct2"})
-    acct3 = resolve_slot(config, "agy", "acct3", home=home, executors=executors)
-    check("{home} renders and displays as ~", acct3["env"]["HOME"] == str(home) + "/.agy-profiles/acct3" and acct3["display_env"]["HOME"] == "~/.agy-profiles/acct3")
-    check("agy isolation is marked verified", acct2["isolation_verified"].startswith("verified"))
-    check("slot of another cli is refused", raises(lambda: resolve_slot(config, "agy", "work", home=home, executors=executors)))
-    check("undeclared slot is refused", raises(lambda: resolve_slot(config, "agy", "acct9", home=home, executors=executors)))
-    check("slot and rotate together are refused", raises(lambda: resolve_slot(config, "agy", "acct2", rotate=True, executors=executors)))
+          acct2["env"] == {"DSH_HOME": str(home / ".dsh-profiles" / "acct2")} and acct2["display_env"] == {"DSH_HOME": "~/.dsh-profiles/acct2"})
+    acct3 = resolve_slot(config, "dsh", "acct3", home=home, executors=executors)
+    check("{home} renders and displays as ~", acct3["env"]["DSH_HOME"] == str(home) + "/.dsh-profiles/acct3" and acct3["display_env"]["DSH_HOME"] == "~/.dsh-profiles/acct3")
+    check("dsh isolation is marked partial", acct2["isolation_verified"].startswith("partial"))
+    check("slot of another cli is refused", raises(lambda: resolve_slot(config, "dsh", "work", home=home, executors=executors)))
+    check("undeclared slot is refused", raises(lambda: resolve_slot(config, "dsh", "acct9", home=home, executors=executors)))
+    check("slot and rotate together are refused", raises(lambda: resolve_slot(config, "dsh", "acct2", rotate=True, executors=executors)))
     bad_cases = {
-        "credential variable": {"x": {"cli": "agy", "env": {"GEMINI_API_KEY": "v"}}},
-        "address in value": {"x": {"cli": "agy", "env": {"HOME": "~/p/someone@example.com"}}},
-        "address in note": {"x": {"cli": "agy", "env": {"HOME": "~/p"}, "note": "someone@example.com"}},
-        "unknown template field": {"x": {"cli": "agy", "env": {"HOME": "{user}/p"}}},
-        "reserved default": {"default": {"cli": "agy", "env": {"HOME": "~/p"}}},
-        "unknown cli": {"x": {"cli": "nope", "env": {"HOME": "~/p"}}},
-        "unknown field": {"x": {"cli": "agy", "env": {"HOME": "~/p"}, "email": "x"}},
-        "bad name": {"Bad Name": {"cli": "agy", "env": {"HOME": "~/p"}}},
+        "credential variable": {"x": {"cli": "dsh", "env": {"GEMINI_API_KEY": "v"}}},
+        "address in value": {"x": {"cli": "dsh", "env": {"DSH_HOME": "~/p/someone@example.com"}}},
+        "address in note": {"x": {"cli": "dsh", "env": {"DSH_HOME": "~/p"}, "note": "someone@example.com"}},
+        "unknown template field": {"x": {"cli": "dsh", "env": {"DSH_HOME": "{user}/p"}}},
+        "reserved default": {"default": {"cli": "dsh", "env": {"DSH_HOME": "~/p"}}},
+        "unknown cli": {"x": {"cli": "nope", "env": {"DSH_HOME": "~/p"}}},
+        "unknown field": {"x": {"cli": "dsh", "env": {"DSH_HOME": "~/p"}, "email": "x"}},
+        "bad name": {"Bad Name": {"cli": "dsh", "env": {"DSH_HOME": "~/p"}}},
     }
     for label, bad in bad_cases.items():
         check(f"rejects {label}", raises(lambda bad=bad: load_slots({"slots": bad}, executors)))
     check("rotation naming an undeclared slot is refused",
-          raises(lambda: rotation_order({"slot_rotation": {"agy": ["default", "ghost"]}}, "agy", slots)))
+          raises(lambda: rotation_order({"slot_rotation": {"dsh": ["default", "ghost"]}}, "dsh", slots)))
     check("implicit rotation is default + declared slots of that cli",
-          rotation_order({}, "agy", slots) == ["default", "acct2", "acct3"])
+          rotation_order({}, "dsh", slots) == ["default", "acct2", "acct3"])
     with tempfile.TemporaryDirectory() as tmp:
         state = Path(tmp)
-        picks = [resolve_slot(config, "agy", rotate=True, state_dir=state, home=home, executors=executors)["slot"] for _ in range(4)]
+        picks = [resolve_slot(config, "dsh", rotate=True, state_dir=state, home=home, executors=executors)["slot"] for _ in range(4)]
         check("rotation walks round-robin and wraps", picks == ["default", "acct2", "acct3", "default"])
-        peek = resolve_slot(config, "agy", rotate=True, peek=True, state_dir=state, home=home, executors=executors)["slot"]
-        after = resolve_slot(config, "agy", rotate=True, state_dir=state, home=home, executors=executors)["slot"]
+        peek = resolve_slot(config, "dsh", rotate=True, peek=True, state_dir=state, home=home, executors=executors)["slot"]
+        after = resolve_slot(config, "dsh", rotate=True, state_dir=state, home=home, executors=executors)["slot"]
         check("peek does not advance rotation", peek == "acct2" and after == "acct2")
         stored = json.loads((state / ROTATION_FILE).read_text(encoding="utf-8"))
-        check("rotation state stores only the last slot name", set(stored) == {"agy"} and set(stored["agy"]) == {"last", "updated_at"})
+        check("rotation state stores only the last slot name", set(stored) == {"dsh"} and set(stored["dsh"]) == {"last", "updated_at"})
         check("rotation state file is 0600", (os.stat(state / ROTATION_FILE).st_mode & 0o777) == 0o600 or os.name == "nt")
-    check("quota key is scoped per slot", scoped_quota_key("agy:gemini-4-argon-high", "acct2") == "agy:gemini-4-argon-high@acct2")
+    check("quota key is scoped per slot", scoped_quota_key("dsh:mimo-v2.6-flash", "acct2") == "dsh:mimo-v2.6-flash@acct2")
     check("a key that already contains @ is still scoped per slot",
           scoped_quota_key("bucket@region", "acct2") == "bucket@region@acct2"
           and scoped_quota_key("bucket@region", "acct3") != scoped_quota_key("bucket@region", "acct2"))
-    check("scoping is idempotent", scoped_quota_key("agy:m@acct2", "acct2") == "agy:m@acct2")
+    check("scoping is idempotent", scoped_quota_key("dsh:m@acct2", "acct2") == "dsh:m@acct2")
     check("default slot keeps the quota key", scoped_quota_key("codex", "default") == "codex" and scoped_quota_key("codex", None) == "codex")
-    merged = apply_env({"PATH": "/bin", "HOME": "x"}, acct2["env"])
-    check("apply_env overrides only the slot variables", merged["PATH"] == "/bin" and merged["HOME"] == acct2["env"]["HOME"])
-    check("repository executors include agy", "agy" in known_executors())
+    merged = apply_env({"PATH": "/bin", "DSH_HOME": "x"}, acct2["env"])
+    check("apply_env overrides only the slot variables", merged["PATH"] == "/bin" and merged["DSH_HOME"] == acct2["env"]["DSH_HOME"])
+    check("repository executors include dsh", "dsh" in known_executors())
+    check("agy is not a dispatch executor", "agy" not in known_executors())
     with tempfile.TemporaryDirectory() as tmp:
         fake_home = Path(tmp) / "home"
         (fake_home / ".cache").mkdir(parents=True)
         (fake_home / ".gitconfig").write_text("[user]\n", encoding="utf-8")
         (fake_home / ".gemini").mkdir()
-        preview = init_slot({}, "agy", "acct4", dry_run=True, home=fake_home, executors=executors)
-        check("init dry-run writes nothing", not (fake_home / ".agy-profiles").exists()
-              and {a["action"] for a in preview["actions"]} >= {"mkdir", "link"})
-        done = init_slot({}, "agy", "acct4", links=[".gitconfig", ".cache", ".gemini", ".ssh", "../x"],
+        preview = init_slot({}, "dsh", "acct4", dry_run=True, home=fake_home, executors=executors)
+        check("init dry-run writes nothing", not (fake_home / ".dsh-profiles").exists()
+              and {a["action"] for a in preview["actions"]} >= {"mkdir"})
+        done = init_slot({}, "dsh", "acct4", links=[".gitconfig", ".cache", ".gemini", ".ssh", "../x"],
                          home=fake_home, executors=executors)
-        slot_home = fake_home / ".agy-profiles" / "acct4"
+        slot_home = fake_home / ".dsh-profiles" / "acct4"
         check("init creates the slot home 0700", slot_home.is_dir() and (os.name == "nt" or (slot_home.stat().st_mode & 0o777) == 0o700))
         check("init links non-credential caches", (slot_home / ".cache").is_symlink() and (slot_home / ".gitconfig").is_symlink())
         refused = {a["path"] for a in done["actions"] if a["action"] == "refused"}
@@ -561,16 +561,16 @@ def run_selftest() -> int:
               and not (slot_home / ".gemini").exists())
         check("init returns a config snippet for an undeclared slot",
               done["config_snippet"] is not None and "acct4" in done["config_snippet"] and "@" not in done["config_snippet"])
-        again = init_slot({}, "agy", "acct4", links=[".cache"], home=fake_home, executors=executors)
+        again = init_slot({}, "dsh", "acct4", links=[".cache"], home=fake_home, executors=executors)
         check("init is idempotent and never overwrites", again["actions"] == [{"action": "skip", "path": ".cache", "reason": "already present in the slot"}])
-        check("init refuses the default slot", raises(lambda: init_slot({}, "agy", "default", home=fake_home, executors=executors)))
+        check("init refuses the default slot", raises(lambda: init_slot({}, "dsh", "default", home=fake_home, executors=executors)))
         state = Path(tmp) / "state"
-        check("no identity decision before confirm", identity_decision(state, "agy", "acct2", "acct3") is None)
-        record_identity(state, "agy", "acct3", "acct2", "distinct")
-        check("identity decision is remembered per unordered pair", identity_decision(state, "agy", "acct2", "acct3") == "distinct")
+        check("no identity decision before confirm", identity_decision(state, "dsh", "acct2", "acct3") is None)
+        record_identity(state, "dsh", "acct3", "acct2", "distinct")
+        check("identity decision is remembered per unordered pair", identity_decision(state, "dsh", "acct2", "acct3") == "distinct")
         stored = (state / IDENTITY_FILE).read_text(encoding="utf-8")
         check("identity state keeps only slot names", "acct2|acct3" in stored and "@" not in stored)
-        check("confirm refuses the same slot twice", raises(lambda: record_identity(state, "agy", "acct2", "acct2", "same")))
+        check("confirm refuses the same slot twice", raises(lambda: record_identity(state, "dsh", "acct2", "acct2", "same")))
 
     for label, ok in checks:
         print(f"[{'PASS' if ok else 'FAIL'}] {label}")
@@ -590,7 +590,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--json", action="store_true")
 
     def selection(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--cli", required=True, help="executor id, e.g. agy")
+        p.add_argument("--cli", required=True, help="executor id, e.g. dsh")
         p.add_argument("--slot", help="slot name; omit for the default login")
         p.add_argument("--rotate", action="store_true", help="take the next slot in slot_rotation.<cli>")
 

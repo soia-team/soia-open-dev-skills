@@ -26,18 +26,18 @@ retention:
 # `cli` is an executor id from references/supported-agents.yml.
 # slots:
 #   acct2:
-#     cli: agy
+#     cli: dsh
 #     env:
-#       HOME: "~/.agy-profiles/{slot}"
-#     note: "<non-identifying note, e.g. second consumer account>"
-#   acct3:
-#     cli: agy
+#       DSH_HOME: "~/.dsh-profiles/{slot}"
+#     note: "<non-identifying note, e.g. second local profile>"
+#   work:
+#     cli: codex
 #     env:
-#       HOME: "~/.agy-profiles/{slot}"
+#       CODEX_HOME: "~/.codex-profiles/{slot}"
 # Optional round-robin order per CLI for `account_slots.py --rotate`;
 # `default` is the main login. Omitted = default + declared slots by name.
 # slot_rotation:
-#   agy: [default, acct2, acct3]
+#   dsh: [default, acct2]
 
 # Optional Jev integration settings. Credentials remain in a provider-owned
 # keychain or in the credential file named here; do not put key values in YAML.

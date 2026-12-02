@@ -2,10 +2,10 @@
 # @created_by unknown
 # @created_at unknown
 # @modified_by grok 4.6
-# @modified_at 2026-11-30 18:12:10
-# @version 0.8.1
+# @modified_at 2026-12-02 21:30:00
+# @version 0.8.3
 # @description Run resumable external AI dispatch matrices with usage, integrity evidence, and user-owned state storage.
-# @changelog 0.8.1: drop agy from VERSION_COMMANDS and slot selftests after Owner disabled agy CLI dispatch. 0.8.0: optional account slot per case (`slot` / --slot) applies the slot's env overrides and scopes quota per slot. 0.7.0: Block quota by the real quota scope (declared bucket, else executor:model) instead of by provider, so an exhausted bucket no longer defers the same provider's other buckets.
+# @changelog 0.8.3: refuse string cmd_template argv with command substitution, variable expansion, or standalone shell operators; add case prompt_file and cwd. 0.8.2: run cmd_template as argv (shlex.split / list) without shell=True. 0.8.1: drop agy from VERSION_COMMANDS and slot selftests after Owner disabled agy CLI dispatch. 0.8.0: optional account slot per case (`slot` / --slot) applies the slot's env overrides and scopes quota per slot. 0.7.0: Block quota by the real quota scope (declared bucket, else executor:model) instead of by provider, so an exhausted bucket no longer defers the same provider's other buckets.
 """Resumable, strictly-serial executor for a model/executor dispatch matrix.
 
 Phase 1 scope: this script is built and self-tested against mock commands
@@ -23,7 +23,23 @@ cases.json shape (array):
     [{"case_id": "c1", "provider": "openai", "executor": "codex",
       "model": "gpt-5.6-sol", "reasoning": "medium",
       "quota_scope_key": "codex_bengalfox",
-      "cmd_template": "codex exec ..."}, ...]
+      "cmd_template": ["codex", "exec", "-m", "gpt-5.6-sol"],
+      "prompt_file": "<prompt-file>",
+      "cwd": "<project-path>"}, ...]
+
+`cmd_template` is argv: a string is split with shlex (posix, comments), a
+list is used as-is. The child is started without a shell. A string template
+whose argv still contains command substitution (`$(`, backticks), variable
+expansion (`$NAME`, `${`), or a standalone shell operator (`|`, `||`, `&&`,
+`;`, `>`, `>>`, `<`, `2>&1`, ...) is recorded as failed and is not executed.
+List templates are already expanded and skip that check.
+
+`prompt_file` is optional. Its UTF-8 contents are appended as the last argv
+element as-is (the script does not insert `--`). A missing or empty file
+fails the case without executing.
+
+`cwd` is optional and is the child working directory. If it is set but is
+not an existing directory, the case fails without executing.
 
 `quota_scope_key` is optional and names the live quota bucket the case bills
 against (copy it from the precheck's `quota_observations[].bucket` /
@@ -59,7 +75,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import account_slots  # noqa: E402
@@ -111,6 +127,7 @@ def _terminal_count(records: list[dict]) -> int:
     """
     return sum(1 for r in records if r.get("status") in TERMINAL_ON_RESUME)
 
+
 QUOTA_RE = re.compile(r"usage limit|usage_limit|quota", re.IGNORECASE)
 UNSUPPORTED_RE = re.compile(r"not supported|invalid model|unknown model", re.IGNORECASE)
 CODEX_MODEL_LINE_RE = re.compile(r"^model:\s*(\S+)", re.IGNORECASE | re.MULTILINE)
@@ -120,11 +137,15 @@ CODEX_TOKENS_USED_RE = re.compile(r"tokens used", re.IGNORECASE)
 # (or `--output-format=json`) invocation can be parsed for a verifiable model
 # echo. Plain-text-mode claude output has no reliable echo and keeps falling
 # back to actual_model_unverified -- see detect_actual_model() below.
-CLAUDE_OUTPUT_FORMAT_JSON_RE = re.compile(r"--output-format[=\s]+(?:stream-)?json\b", re.IGNORECASE)
+CLAUDE_OUTPUT_FORMAT_JSON_RE = re.compile(
+    r"--output-format[=\s]+(?:stream-)?json\b", re.IGNORECASE
+)
 # 2026-09-02 (CLI 2.1.257): an unknown --model value makes the CLI exit 1 and
 # print this stderr marker before any model is reached. Distinct from
 # UNSUPPORTED_RE's wordings, so it needs its own pattern.
-CLAUDE_UNRECOGNIZED_MODEL_RE = re.compile(r"^.*\[claude-code:unrecognized_model\].*$", re.MULTILINE)
+CLAUDE_UNRECOGNIZED_MODEL_RE = re.compile(
+    r"^.*\[claude-code:unrecognized_model\].*$", re.MULTILINE
+)
 # 2026-09-02 (CLI 2.1.257): every --output-format json result carried the CLI's
 # own helper model in modelUsage alongside the model that served the request
 # (10/10 probe calls). Mirrors providers.anthropic.auxiliary_models in
@@ -153,6 +174,90 @@ VERSION_COMMANDS = {
 }
 
 DEFAULT_TIMEOUT_SECONDS = 600
+
+
+def command_argv(cmd: str | Sequence[str]) -> list[str]:
+    """Turn cmd_template into argv. Does not invoke a shell or expand $()/env."""
+    if isinstance(cmd, str):
+        argv = shlex.split(cmd, posix=True, comments=True)
+    elif isinstance(cmd, (list, tuple)):
+        argv = [str(part) for part in cmd]
+    else:
+        raise TypeError(
+            f"cmd_template must be a string or a sequence of strings, got {type(cmd).__name__}"
+        )
+    if not argv:
+        raise ValueError("cmd_template produced an empty argv")
+    return argv
+
+
+def command_text(cmd: str | Sequence[str]) -> str:
+    """Original cmd_template text for regex / model-integrity classification."""
+    if isinstance(cmd, str):
+        return cmd
+    return shlex.join(str(part) for part in cmd)
+
+
+_SHELL_CONTROL_TOKENS = frozenset(
+    {
+        "|",
+        "||",
+        "&&",
+        ";",
+        "&",
+        ">",
+        ">>",
+        "<",
+        "<<",
+        ">&",
+        "&>",
+        "<&",
+        "2>&1",
+        "1>&2",
+        "2>",
+        "2>>",
+        ">&1",
+        ">&2",
+        "|&",
+    }
+)
+_COMMAND_SUBST_RE = re.compile(r"\$\(|`")
+_VAR_EXPAND_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{)")
+_SHELL_REFUSAL_HINT = (
+    "cmd_template is executed as argv without a shell. "
+    "Put prompt file contents in prompt_file and the child working directory in cwd."
+)
+
+
+def string_argv_shell_reason(argv: Sequence[str]) -> str | None:
+    """If a string-template argv still asks for a shell, return a failure reason."""
+    for arg in argv:
+        if _COMMAND_SUBST_RE.search(arg):
+            return (
+                "string cmd_template argv contains command substitution "
+                "('$(...)' or backticks); " + _SHELL_REFUSAL_HINT
+            )
+        if _VAR_EXPAND_RE.search(arg):
+            return (
+                "string cmd_template argv contains shell variable expansion "
+                "('$NAME' or '${...}'); " + _SHELL_REFUSAL_HINT
+            )
+        if arg in _SHELL_CONTROL_TOKENS:
+            return (
+                "string cmd_template argv contains a standalone shell operator "
+                f"({arg!r}); " + _SHELL_REFUSAL_HINT
+            )
+    return None
+
+
+def _fail_without_running(
+    record: dict[str, Any], start: float, reason: str
+) -> dict[str, Any]:
+    record["completed_at"] = now_iso()
+    record["duration_seconds"] = round(time.monotonic() - start, 3)
+    record["status"] = "failed"
+    record["notes"].append(reason)
+    return record
 
 
 def now_iso() -> str:
@@ -202,7 +307,12 @@ def parse_usage(executor: str, stdout: str) -> dict[str, Any]:
                     match = re.search(r"\d[\d,]*", candidate)
                     if match:
                         total = int(match.group(0).replace(",", ""))
-                        return {**empty, "total_tokens": total, "usage_status": "partial", "usage_source": "codex_stdout_total"}
+                        return {
+                            **empty,
+                            "total_tokens": total,
+                            "usage_status": "partial",
+                            "usage_source": "codex_stdout_total",
+                        }
         return empty
     if executor == "claude":
         try:
@@ -217,9 +327,13 @@ def parse_usage(executor: str, stdout: str) -> dict[str, Any]:
                     input_t = int(usage.get("input_tokens", 0) or 0)
                     output_t = int(usage.get("output_tokens", 0) or 0)
                     cached_t = int(usage.get("cache_read_input_tokens", 0) or 0)
-                    cache_write_t = int(usage.get("cache_creation_input_tokens", 0) or 0)
+                    cache_write_t = int(
+                        usage.get("cache_creation_input_tokens", 0) or 0
+                    )
                     reported = payload.get("total_cost_usd")
-                    if not isinstance(reported, (int, float)) or isinstance(reported, bool):
+                    if not isinstance(reported, (int, float)) or isinstance(
+                        reported, bool
+                    ):
                         reported = None
                     return {
                         "input_tokens": input_t,
@@ -234,7 +348,12 @@ def parse_usage(executor: str, stdout: str) -> dict[str, Any]:
         match = re.search(r"(\d[\d,]*)\s*tokens", stdout, re.IGNORECASE)
         if match:
             total = int(match.group(1).replace(",", ""))
-            return {**empty, "total_tokens": total, "usage_status": "partial", "usage_source": "claude_text_total"}
+            return {
+                **empty,
+                "total_tokens": total,
+                "usage_status": "partial",
+                "usage_source": "claude_text_total",
+            }
         return empty
     if executor == "pi":
         message = _pi_assistant_message_end(stdout)
@@ -247,7 +366,10 @@ def parse_usage(executor: str, stdout: str) -> dict[str, Any]:
                 "output_tokens": usage.get("output"),
                 "total_tokens": usage.get("totalTokens"),
             }
-            if all(isinstance(value, int) and not isinstance(value, bool) for value in fields.values()):
+            if all(
+                isinstance(value, int) and not isinstance(value, bool)
+                for value in fields.values()
+            ):
                 cost = usage.get("cost")
                 reported = cost.get("total") if isinstance(cost, dict) else None
                 if not isinstance(reported, (int, float)) or isinstance(reported, bool):
@@ -294,7 +416,7 @@ def claude_auxiliary_prefixes(catalog_data: dict | None = None) -> tuple[str, ..
     "claude-haiku-4-5-20251001" yields the prefix "claude-haiku-4-5".
     """
     if isinstance(catalog_data, dict):
-        provider = ((catalog_data.get("providers") or {}).get("anthropic") or {})
+        provider = (catalog_data.get("providers") or {}).get("anthropic") or {}
         listed = provider.get("auxiliary_models")
         if isinstance(listed, list) and listed:
             prefixes = tuple(
@@ -344,7 +466,9 @@ def _claude_json_documents(stdout: str) -> list[dict]:
     return documents
 
 
-def detect_claude_model_evidence(stdout: str, prefixes: tuple[str, ...] | None = None) -> dict[str, Any]:
+def detect_claude_model_evidence(
+    stdout: str, prefixes: tuple[str, ...] | None = None
+) -> dict[str, Any]:
     """Derive claude actual-model evidence from json or stream-json stdout.
 
     Returns a dict with:
@@ -382,7 +506,9 @@ def detect_claude_model_evidence(stdout: str, prefixes: tuple[str, ...] | None =
         if isinstance(fallback, str) and fallback:
             original = event.get("original_model")
             evidence["fallback_model"] = fallback
-            evidence["original_model"] = original if isinstance(original, str) and original else None
+            evidence["original_model"] = (
+                original if isinstance(original, str) and original else None
+            )
             evidence["actual_model"] = fallback
             evidence["evidence_source"] = "stream_system_fallback_event"
             return evidence
@@ -410,7 +536,9 @@ def detect_claude_model_evidence(stdout: str, prefixes: tuple[str, ...] | None =
     return evidence
 
 
-def _claude_model_usage_keys(payload: Any, prefixes: tuple[str, ...]) -> list[str] | None:
+def _claude_model_usage_keys(
+    payload: Any, prefixes: tuple[str, ...]
+) -> list[str] | None:
     """Candidate modelUsage keys, or None when there is no modelUsage map.
 
     Auxiliary CLI helper models are excluded only when the map has more than
@@ -430,7 +558,9 @@ def _claude_model_usage_keys(payload: Any, prefixes: tuple[str, ...]) -> list[st
     return [key for key in keys if not _is_claude_auxiliary_model(key, prefixes)]
 
 
-def _extract_claude_model_from_json(payload: Any, prefixes: tuple[str, ...] | None = None) -> str | None:
+def _extract_claude_model_from_json(
+    payload: Any, prefixes: tuple[str, ...] | None = None
+) -> str | None:
     """Extract the raw actual-model identifier from a parsed claude
     --output-format json payload. Two known shapes:
       - a top-level "model" string field (defensive fallback only -- not
@@ -464,7 +594,9 @@ def _extract_claude_model_from_json(payload: Any, prefixes: tuple[str, ...] | No
     return None
 
 
-def _claude_model_matches(requested: str, actual: str, catalog_data: dict | None = None) -> bool:
+def _claude_model_matches(
+    requested: str, actual: str, catalog_data: dict | None = None
+) -> bool:
     """True if a claude modelUsage-echoed actual model id refers to the same
     model as requested_model, after stripping known decorations (bracket /
     date suffix -- see _normalize_claude_model_id). Exact string equality is
@@ -484,7 +616,9 @@ def _claude_model_matches(requested: str, actual: str, catalog_data: dict | None
     return _normalize_claude_model_id(actual) in allowed
 
 
-def detect_actual_model(executor: str, stdout: str, cmd: str | None = None, catalog_data: dict | None = None) -> str | None:
+def detect_actual_model(
+    executor: str, stdout: str, cmd: str | None = None, catalog_data: dict | None = None
+) -> str | None:
     """Best-effort actual-model echo detection.
 
     codex: scans stdout for a leading "model: xxx" line (unchanged from
@@ -503,7 +637,9 @@ def detect_actual_model(executor: str, stdout: str, cmd: str | None = None, cata
     if executor == "claude":
         if not cmd or not CLAUDE_OUTPUT_FORMAT_JSON_RE.search(cmd):
             return None
-        return detect_claude_model_evidence(stdout, claude_auxiliary_prefixes(catalog_data))["actual_model"]
+        return detect_claude_model_evidence(
+            stdout, claude_auxiliary_prefixes(catalog_data)
+        )["actual_model"]
     if executor == "pi":
         message = _pi_assistant_message_end(stdout)
         model = message.get("model") if isinstance(message, dict) else None
@@ -539,7 +675,9 @@ def atomic_write_json(path: Path, data: dict) -> None:
         path.parent.chmod(0o700)
     except OSError:
         pass
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".manifest-", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=".manifest-", suffix=".tmp"
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)
@@ -554,7 +692,9 @@ def atomic_write_json(path: Path, data: dict) -> None:
             os.remove(tmp_name)
 
 
-def build_resume_command(cases_path: Path, run_id: str, manifest_dir: Path, default_slot: str | None = None) -> str:
+def build_resume_command(
+    cases_path: Path, run_id: str, manifest_dir: Path, default_slot: str | None = None
+) -> str:
     # Keep private case/state paths out of the persisted manifest. The caller
     # can reconstruct them from its original invocation or configured roots.
     slot_arg = f"--slot {default_slot} " if default_slot else ""
@@ -611,6 +751,8 @@ def run_one_case(
     model = case.get("model")
     reasoning = case.get("reasoning")
     cmd = case["cmd_template"]
+    cmd_text = command_text(cmd)
+    string_template = isinstance(cmd, str)
 
     record: dict[str, Any] = {
         "case_id": case_id,
@@ -649,15 +791,77 @@ def run_one_case(
     stdout = ""
     stderr = ""
     exit_code = None
+    argv = command_argv(cmd)
+    if string_template:
+        shell_reason = string_argv_shell_reason(argv)
+        if shell_reason:
+            return _fail_without_running(record, start, shell_reason)
+
+    prompt_file = case.get("prompt_file")
+    if prompt_file:
+        prompt_path = Path(prompt_file)
+        if not prompt_path.is_file():
+            return _fail_without_running(
+                record,
+                start,
+                f"prompt_file does not exist or is not a file: {prompt_path}. "
+                + _SHELL_REFUSAL_HINT,
+            )
+        try:
+            prompt_text = prompt_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return _fail_without_running(
+                record,
+                start,
+                f"prompt_file could not be read: {prompt_path} ({exc}). "
+                "The case was not executed.",
+            )
+        if prompt_text == "":
+            return _fail_without_running(
+                record,
+                start,
+                f"prompt_file is empty: {prompt_path}. The case was not executed.",
+            )
+        argv = list(argv)
+        argv.append(prompt_text)
+
+    cwd_value = case.get("cwd")
+    if cwd_value:
+        cwd_path = Path(cwd_value)
+        if not cwd_path.is_dir():
+            return _fail_without_running(
+                record,
+                start,
+                f"cwd is not an existing directory: {cwd_path}. " + _SHELL_REFUSAL_HINT,
+            )
+        cwd_arg: str | None = str(cwd_path)
+    else:
+        cwd_arg = None
+
     try:
         proc = subprocess.run(
-            cmd, shell=True, capture_output=True, text=True, timeout=timeout_seconds, env=env
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            env=env,
+            cwd=cwd_arg,
         )
-        stdout, stderr, exit_code = proc.stdout or "", proc.stderr or "", proc.returncode
+        stdout, stderr, exit_code = (
+            proc.stdout or "",
+            proc.stderr or "",
+            proc.returncode,
+        )
     except subprocess.TimeoutExpired as exc:
         timed_out = True
         stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
         stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+    except OSError as exc:
+        return _fail_without_running(
+            record,
+            start,
+            f"failed to execute argv {argv[0]!r}: {exc}",
+        )
     duration = time.monotonic() - start
 
     combined = f"{stdout}\n{stderr}"
@@ -668,9 +872,19 @@ def run_one_case(
     usage = parse_usage(executor, stdout)
     for key, value in usage.items():
         record[key] = value
-    record["tokens_used"] = usage["total_tokens"] if isinstance(usage["total_tokens"], int) else "unknown"
+    record["tokens_used"] = (
+        usage["total_tokens"] if isinstance(usage["total_tokens"], int) else "unknown"
+    )
 
-    can_price = all(isinstance(usage[key], int) for key in ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens"))
+    can_price = all(
+        isinstance(usage[key], int)
+        for key in (
+            "input_tokens",
+            "cached_input_tokens",
+            "cache_write_tokens",
+            "output_tokens",
+        )
+    )
     if catalog_data is not None and can_price and model:
         priced_input = usage["input_tokens"] + usage["cached_input_tokens"]
         cost_result = estimate_cost.estimate(
@@ -686,7 +900,9 @@ def run_one_case(
             "confidence": cost_result["confidence"],
             "note": "computed from executor-reported input/cache/output fields",
         }
-        record["estimated_api_equivalent_usd"] = cost_result.get("total_cost_decimal") or cost_result["total_cost"]
+        record["estimated_api_equivalent_usd"] = (
+            cost_result.get("total_cost_decimal") or cost_result["total_cost"]
+        )
         record["pricing_source"] = cost_result.get("pricing_source")
         record["pricing_date"] = cost_result.get("pricing_effective_date")
     else:
@@ -697,11 +913,17 @@ def run_one_case(
         }
 
     claude_evidence: dict[str, Any] | None = None
-    if executor == "claude" and cmd and CLAUDE_OUTPUT_FORMAT_JSON_RE.search(cmd):
-        claude_evidence = detect_claude_model_evidence(stdout, claude_auxiliary_prefixes(catalog_data))
+    if (
+        executor == "claude"
+        and cmd_text
+        and CLAUDE_OUTPUT_FORMAT_JSON_RE.search(cmd_text)
+    ):
+        claude_evidence = detect_claude_model_evidence(
+            stdout, claude_auxiliary_prefixes(catalog_data)
+        )
         actual_model = claude_evidence["actual_model"]
     else:
-        actual_model = detect_actual_model(executor, stdout, cmd, catalog_data)
+        actual_model = detect_actual_model(executor, stdout, cmd_text, catalog_data)
     record["actual_model"] = actual_model
 
     unrecognized_match = (
@@ -723,7 +945,9 @@ def run_one_case(
     elif exit_code == 0:
         if executor == "codex" and actual_model and model and actual_model != model:
             record["status"] = "fallback_or_downgrade"
-            record["notes"].append(f"codex echoed model={actual_model!r}, requested {model!r}")
+            record["notes"].append(
+                f"codex echoed model={actual_model!r}, requested {model!r}"
+            )
         elif executor == "claude":
             if claude_evidence and claude_evidence.get("fallback_model"):
                 record["status"] = "fallback_or_downgrade"
@@ -733,9 +957,11 @@ def run_one_case(
                     f"{claude_evidence['fallback_model']!r}; requested {model!r}. "
                     "actual_model is taken from fallback_model, not from the requested id."
                 )
-            elif claude_evidence and claude_evidence.get("ambiguous_model_keys") is not None and claude_evidence.get(
-                "evidence_source"
-            ) == "model_usage_ambiguous":
+            elif (
+                claude_evidence
+                and claude_evidence.get("ambiguous_model_keys") is not None
+                and claude_evidence.get("evidence_source") == "model_usage_ambiguous"
+            ):
                 record["status"] = "actual_model_unverified"
                 record["notes"].append(
                     "claude modelUsage did not leave exactly one non-auxiliary model key after "
@@ -763,7 +989,9 @@ def run_one_case(
                     "Re-run with --output-format json for a verifiable modelUsage/model echo."
                 )
         elif executor == "pi":
-            requested_leaf = model.rsplit("/", 1)[-1] if isinstance(model, str) else None
+            requested_leaf = (
+                model.rsplit("/", 1)[-1] if isinstance(model, str) else None
+            )
             if actual_model and requested_leaf:
                 if actual_model == requested_leaf:
                     record["status"] = "passed"
@@ -823,9 +1051,15 @@ def run_matrix(
     for case in cases:
         slot = case.get("slot") or default_slot
         if slot:
-            resolved = account_slots.resolve_slot(config, case.get("executor") or "", slot)
+            resolved = account_slots.resolve_slot(
+                config, case.get("executor") or "", slot
+            )
             case["slot"] = resolved["slot"]
-            slot_envs[case["case_id"]] = account_slots.apply_env(None, resolved["env"]) if resolved["env"] else None
+            slot_envs[case["case_id"]] = (
+                account_slots.apply_env(None, resolved["env"])
+                if resolved["env"]
+                else None
+            )
         else:
             slot_envs[case["case_id"]] = None
 
@@ -871,7 +1105,9 @@ def run_matrix(
         "status": "running",
         "stop_reason": None,
         "cases": [],
-        "resume_command": build_resume_command(cases_path, run_id, manifest_dir, default_slot),
+        "resume_command": build_resume_command(
+            cases_path, run_id, manifest_dir, default_slot
+        ),
         "manifest_storage": "configured_run_directory",
         "manifest_path": "<configured-run-directory>/manifest.json",
     }
@@ -898,7 +1134,10 @@ def run_matrix(
 
         stale_running_evidence = None
         if prior and prior.get("status") == "running":
-            print(f"WARN: case {case_id!r} was left 'running' by a previous run; marking interrupted and retrying", file=sys.stderr)
+            print(
+                f"WARN: case {case_id!r} was left 'running' by a previous run; marking interrupted and retrying",
+                file=sys.stderr,
+            )
             stale_running_evidence = dict(prior)
             stale_running_evidence["status"] = "interrupted"
             # Fall through and attempt a fresh run below; the interrupted
@@ -936,7 +1175,9 @@ def run_matrix(
                 "pricing_source": None,
                 "pricing_date": None,
                 "actual_model": None,
-                "notes": [f"skipped without executing: quota scope {scope_key!r} already blocked_quota this run"],
+                "notes": [
+                    f"skipped without executing: quota scope {scope_key!r} already blocked_quota this run"
+                ],
                 "previous_attempt": stale_running_evidence,
             }
             final_records.append(record)
@@ -950,7 +1191,9 @@ def run_matrix(
             continue
 
         manifest["current_provider"] = provider
-        record = run_one_case(case, catalog_data, timeout_seconds, env=slot_envs.get(case_id))
+        record = run_one_case(
+            case, catalog_data, timeout_seconds, env=slot_envs.get(case_id)
+        )
         record["quota_scope_key"] = scope_key
         record["previous_attempt"] = stale_running_evidence
         final_records.append(record)
@@ -987,7 +1230,9 @@ def run_matrix(
 
 def run_selftest() -> int:
     checks: list[tuple[str, bool, str]] = []
-    selftest_catalog_path = Path(__file__).resolve().parents[1] / "references" / "model-catalog.yml"
+    selftest_catalog_path = (
+        Path(__file__).resolve().parents[1] / "references" / "model-catalog.yml"
+    )
     selftest_catalog_data = catalog_lib.load_catalog(selftest_catalog_path)
 
     def check(name: str, condition: bool, detail: str = "") -> None:
@@ -999,8 +1244,8 @@ def run_selftest() -> int:
         manifest_dir = tmp_path / "manifest"
 
         pass_cmd = "printf 'model: gpt-5.6-sol\\nran ok\\ntokens used\\n12345\\n'"
-        quota_cmd = "printf 'error: usage_limit reached for this account\\n'; exit 1"
-        would_run_cmd = "printf 'should not have run\\n'; exit 0"
+        quota_cmd = "printf 'error: usage_limit reached for this account\\n'"
+        would_run_cmd = "printf 'should not have run\\n'"
 
         cases = [
             {
@@ -1053,8 +1298,16 @@ def run_selftest() -> int:
         )
 
         by_id = {c["case_id"]: c for c in manifest1["cases"]}
-        check("case-1 passed", by_id["case-1-pass"]["status"] == "passed", by_id["case-1-pass"]["status"])
-        check("case-1 tokens_used parsed as 12345", by_id["case-1-pass"]["tokens_used"] == 12345, str(by_id["case-1-pass"]["tokens_used"]))
+        check(
+            "case-1 passed",
+            by_id["case-1-pass"]["status"] == "passed",
+            by_id["case-1-pass"]["status"],
+        )
+        check(
+            "case-1 tokens_used parsed as 12345",
+            by_id["case-1-pass"]["tokens_used"] == 12345,
+            str(by_id["case-1-pass"]["tokens_used"]),
+        )
         check(
             "case-2 classified blocked_quota",
             by_id["case-2-quota"]["status"] == "blocked_quota",
@@ -1067,9 +1320,15 @@ def run_selftest() -> int:
         )
         check(
             "case-3 notes explain it was not executed",
-            any("without executing" in n for n in by_id["case-3-should-be-skipped"]["notes"]),
+            any(
+                "without executing" in n
+                for n in by_id["case-3-should-be-skipped"]["notes"]
+            ),
         )
-        check("manifest marked incomplete (quota scope blocked)", manifest1["status"] == "incomplete")
+        check(
+            "manifest marked incomplete (quota scope blocked)",
+            manifest1["status"] == "incomplete",
+        )
         check(
             "stop_reason names the blocked quota scope, not the whole provider",
             manifest1["stop_reason"] == "blocked_quota:codex:gpt-5.6-sol",
@@ -1091,7 +1350,9 @@ def run_selftest() -> int:
         cases_fixed = json.loads(cases_path.read_text(encoding="utf-8"))
         for case in cases_fixed:
             if case["case_id"] in {"case-2-quota", "case-3-should-be-skipped"}:
-                case["cmd_template"] = "printf 'model: gpt-5.6-sol\\nrecovered\\ntokens used\\n999\\n'"
+                case["cmd_template"] = (
+                    "printf 'model: gpt-5.6-sol\\nrecovered\\ntokens used\\n999\\n'"
+                )
         cases_path.write_text(json.dumps(cases_fixed), encoding="utf-8")
 
         manifest2 = run_matrix(
@@ -1115,14 +1376,25 @@ def run_selftest() -> int:
             by_id2["case-2-quota"]["status"] == "passed",
             by_id2["case-2-quota"]["status"],
         )
-        check("resume: remaining same-provider case also runs", by_id2["case-3-should-be-skipped"]["status"] == "passed")
-        check("resume: recovered run completes in one resume", manifest2["status"] == "done")
-        check("resume: run_id stable across resume", manifest2["run_id"] == "selftest-run")
+        check(
+            "resume: remaining same-provider case also runs",
+            by_id2["case-3-should-be-skipped"]["status"] == "passed",
+        )
+        check(
+            "resume: recovered run completes in one resume",
+            manifest2["status"] == "done",
+        )
+        check(
+            "resume: run_id stable across resume", manifest2["run_id"] == "selftest-run"
+        )
         check(
             "resume: started_at preserved across resume",
             manifest2["started_at"] == manifest1["started_at"],
         )
-        check("resume_command field present and mentions --resume", "--resume" in manifest2["resume_command"])
+        check(
+            "resume_command field present and mentions --resume",
+            "--resume" in manifest2["resume_command"],
+        )
 
         # --- Quota scope keys (bucket-level): an exhausted bucket defers only
         # that bucket. Two cases declare the same bucket `codex-default` with
@@ -1276,7 +1548,9 @@ def run_selftest() -> int:
             ],
             "resume_command": "unused-in-this-fixture",
         }
-        (crash_dir / "manifest.json").write_text(json.dumps(stale_manifest), encoding="utf-8")
+        (crash_dir / "manifest.json").write_text(
+            json.dumps(stale_manifest), encoding="utf-8"
+        )
 
         manifest4 = run_matrix(
             cases=crash_case,
@@ -1352,9 +1626,7 @@ def run_selftest() -> int:
         claude_stream_fallback_printf = "printf '%s\\n' " + " ".join(
             f"'{line}'" for line in claude_stream_fallback_lines
         )
-        claude_unrecognized_stderr = (
-            '[claude-code:unrecognized_model] {"model":"claude-sonnet-4-8","query_source":"sdk"}'
-        )
+        claude_unrecognized_stderr = '[claude-code:unrecognized_model] {"model":"claude-sonnet-4-8","query_source":"sdk"}'
         claude_json_cases = [
             {
                 "case_id": "claude-json-exact-match",
@@ -1444,7 +1716,7 @@ def run_selftest() -> int:
                 "model": "claude-sonnet-4-8",
                 "reasoning": "low",
                 "cmd_template": (
-                    f"printf '%s' '{claude_unrecognized_stderr}' 1>&2; exit 1  "
+                    f"printf '%s' '{claude_unrecognized_stderr}'  "
                     "# mocked: claude --print --output-format json --model claude-sonnet-4-8"
                 ),
             },
@@ -1457,7 +1729,9 @@ def run_selftest() -> int:
                 "cmd_template": "printf 'The answer is 4.\\n'  # mocked: claude --print (plain text mode)",
             },
         ]
-        claude_json_cases_path.write_text(json.dumps(claude_json_cases), encoding="utf-8")
+        claude_json_cases_path.write_text(
+            json.dumps(claude_json_cases), encoding="utf-8"
+        )
         claude_manifest = run_matrix(
             cases=claude_json_cases,
             run_id="selftest-claude-json",
@@ -1477,7 +1751,8 @@ def run_selftest() -> int:
         )
         check(
             "claude json exact match -> actual_model echoed verbatim",
-            claude_by_id["claude-json-exact-match"]["actual_model"] == "claude-sonnet-5",
+            claude_by_id["claude-json-exact-match"]["actual_model"]
+            == "claude-sonnet-5",
             str(claude_by_id["claude-json-exact-match"]["actual_model"]),
         )
         check(
@@ -1487,7 +1762,8 @@ def run_selftest() -> int:
         )
         check(
             "claude json dated-suffix: raw actual_model keeps the date, not silently rewritten",
-            claude_by_id["claude-json-dated-suffix-match"]["actual_model"] == "claude-haiku-4-5-20251001",
+            claude_by_id["claude-json-dated-suffix-match"]["actual_model"]
+            == "claude-haiku-4-5-20251001",
             str(claude_by_id["claude-json-dated-suffix-match"]["actual_model"]),
         )
         check(
@@ -1497,13 +1773,15 @@ def run_selftest() -> int:
         )
         check(
             "claude json unparseable stdout -> falls back to actual_model_unverified, not a fabricated pass",
-            claude_by_id["claude-json-unparseable-stdout"]["status"] == "actual_model_unverified",
+            claude_by_id["claude-json-unparseable-stdout"]["status"]
+            == "actual_model_unverified",
             claude_by_id["claude-json-unparseable-stdout"]["status"],
         )
         aux_case = claude_by_id["claude-json-auxiliary-model-excluded"]
         check(
             "claude json: CLI auxiliary model excluded, business key recovered -> passed",
-            aux_case["status"] == "passed" and aux_case["actual_model"] == "claude-fable-5-1",
+            aux_case["status"] == "passed"
+            and aux_case["actual_model"] == "claude-fable-5-1",
             f"{aux_case['status']} / {aux_case['actual_model']}",
         )
         ambiguous_case = claude_by_id["claude-json-ambiguous-after-auxiliary-exclusion"]
@@ -1518,19 +1796,25 @@ def run_selftest() -> int:
             "claude stream-json fallback event -> fallback_or_downgrade with fallback_model as actual",
             fallback_case["status"] == "fallback_or_downgrade"
             and fallback_case["actual_model"] == "claude-opus-4-8"
-            and any("fallback_model='claude-opus-4-8'" in n for n in fallback_case["notes"]),
+            and any(
+                "fallback_model='claude-opus-4-8'" in n for n in fallback_case["notes"]
+            ),
             f"{fallback_case['status']} / {fallback_case['actual_model']} / {fallback_case['notes']}",
         )
         unrecognized_case = claude_by_id["claude-unrecognized-model-stderr"]
         check(
             "claude unrecognized_model stderr -> unsupported with verbatim stderr in notes",
             unrecognized_case["status"] == "unsupported"
-            and any("[claude-code:unrecognized_model]" in n for n in unrecognized_case["notes"]),
+            and any(
+                "[claude-code:unrecognized_model]" in n
+                for n in unrecognized_case["notes"]
+            ),
             f"{unrecognized_case['status']} / {unrecognized_case['notes']}",
         )
         check(
             "claude plain text mode -> still actual_model_unverified (unchanged Phase 1 fallback)",
-            claude_by_id["claude-text-mode-still-unverified"]["status"] == "actual_model_unverified",
+            claude_by_id["claude-text-mode-still-unverified"]["status"]
+            == "actual_model_unverified",
             claude_by_id["claude-text-mode-still-unverified"]["status"],
         )
 
@@ -1552,7 +1836,13 @@ def run_selftest() -> int:
                     "cacheWrite": 0,
                     "reasoning": 56,
                     "totalTokens": 550,
-                    "cost": {"input": 0.0000147, "output": 0.00001708, "cacheRead": 0.0000010752, "cacheWrite": 0, "total": 0.0000328552},
+                    "cost": {
+                        "input": 0.0000147,
+                        "output": 0.00001708,
+                        "cacheRead": 0.0000010752,
+                        "cacheWrite": 0,
+                        "total": 0.0000328552,
+                    },
                 },
             },
         }
@@ -1598,8 +1888,16 @@ def run_selftest() -> int:
         )
         pi_by_id = {c["case_id"]: c for c in pi_manifest["cases"]}
         verified_pi = pi_by_id["pi-json-verified"]
-        check("pi json exact model -> passed", verified_pi["status"] == "passed", verified_pi["status"])
-        check("pi json actual model captured", verified_pi["actual_model"] == "deepseek-v4-flash", str(verified_pi["actual_model"]))
+        check(
+            "pi json exact model -> passed",
+            verified_pi["status"] == "passed",
+            verified_pi["status"],
+        )
+        check(
+            "pi json actual model captured",
+            verified_pi["actual_model"] == "deepseek-v4-flash",
+            str(verified_pi["actual_model"]),
+        )
         check(
             "pi json usage fields measured without collapsing cache tokens",
             verified_pi["input_tokens"] == 105
@@ -1608,7 +1906,19 @@ def run_selftest() -> int:
             and verified_pi["output_tokens"] == 61
             and verified_pi["total_tokens"] == 550
             and verified_pi["usage_status"] == "measured",
-            str({key: verified_pi[key] for key in ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens", "total_tokens", "usage_status")}),
+            str(
+                {
+                    key: verified_pi[key]
+                    for key in (
+                        "input_tokens",
+                        "cached_input_tokens",
+                        "cache_write_tokens",
+                        "output_tokens",
+                        "total_tokens",
+                        "usage_status",
+                    )
+                }
+            ),
         )
         check(
             "pi json provider-reported cost captured",
@@ -1635,12 +1945,195 @@ def run_selftest() -> int:
 
     # --- Unit-level checks on the pure helper functions (no subprocess).
     check(
+        "command_argv: quoted spaces stay one argument",
+        command_argv("printf '%s' 'hello world'") == ["printf", "%s", "hello world"],
+        str(command_argv("printf '%s' 'hello world'")),
+    )
+    check(
+        "command_argv: hash comments are not executed",
+        command_argv("printf ok  # mocked: claude --print --output-format json")
+        == ["printf", "ok"],
+        str(command_argv("printf ok  # mocked: claude --print --output-format json")),
+    )
+    check(
+        "command_argv: env-style tokens are not expanded",
+        command_argv('printf %s "$HOME"') == ["printf", "%s", "$HOME"],
+        str(command_argv('printf %s "$HOME"')),
+    )
+    check(
+        "command_argv: list cmd_template is used as argv",
+        command_argv(["printf", "%s", "hello world"])
+        == ["printf", "%s", "hello world"],
+    )
+    empty_argv_rejected = False
+    try:
+        command_argv("  # comment only")
+    except ValueError:
+        empty_argv_rejected = True
+    check("command_argv: comment-only string is rejected", empty_argv_rejected)
+    spaces = run_one_case(
+        {
+            "case_id": "quoted-spaces",
+            "executor": "dsh",
+            "model": "m",
+            "cmd_template": [
+                sys.executable,
+                "-c",
+                "import sys; sys.exit(0 if sys.argv[1] == 'hello world' else 1)",
+                "hello world",
+            ],
+        },
+        None,
+        30,
+    )
+    check(
+        "quoted spaces reach the child as one argument",
+        spaces["status"] == "passed",
+        spaces["status"],
+    )
+    reject_samples = [
+        (
+            "command-subst-dollar",
+            'codex exec "$(cat /tmp/p.txt)"',
+            "command substitution",
+        ),
+        (
+            "command-subst-backtick",
+            'printf %s "`cat prompt.txt`"',
+            "command substitution",
+        ),
+        (
+            "var-expand-name",
+            'printf %s "$HOME"',
+            "variable expansion",
+        ),
+        (
+            "var-expand-brace",
+            'printf %s "${HOME}"',
+            "variable expansion",
+        ),
+        ("pipe", "true | cat", "standalone shell operator"),
+        ("or", "true || false", "standalone shell operator"),
+        ("and", "cd /tmp && true", "standalone shell operator"),
+        ("semicolon", "true ; false", "standalone shell operator"),
+        ("gt", "true > /tmp/x", "standalone shell operator"),
+        ("append", "true >> /tmp/x", "standalone shell operator"),
+        ("lt", "cat < /tmp/x", "standalone shell operator"),
+        ("redir-stderr", "true 2>&1", "standalone shell operator"),
+    ]
+    for case_id, template, needle in reject_samples:
+        refused = run_one_case(
+            {
+                "case_id": case_id,
+                "executor": "dsh",
+                "model": "m",
+                "cmd_template": template,
+            },
+            None,
+            30,
+        )
+        check(
+            f"string cmd_template {case_id} is refused without executing",
+            refused["status"] == "failed"
+            and refused["exit_code"] is None
+            and any(needle in n for n in refused["notes"]),
+            str({"status": refused["status"], "notes": refused["notes"]}),
+        )
+    list_var = run_one_case(
+        {
+            "case_id": "list-var-ok",
+            "executor": "dsh",
+            "model": "m",
+            "cmd_template": [
+                sys.executable,
+                "-c",
+                "import sys; raise SystemExit(0 if sys.argv[1] == '$HOME' else 1)",
+                "$HOME",
+            ],
+        },
+        None,
+        30,
+    )
+    check(
+        "list cmd_template with $HOME is executed without shell refusal",
+        list_var["status"] == "passed",
+        list_var["status"],
+    )
+    with tempfile.TemporaryDirectory(prefix="run_matrix_prompt_") as prompt_tmp:
+        prompt_dir = Path(prompt_tmp)
+        prompt_ok = prompt_dir / "ok.txt"
+        prompt_ok.write_text("hello from file", encoding="utf-8")
+        prompt_ok_case = run_one_case(
+            {
+                "case_id": "prompt-file-ok",
+                "executor": "dsh",
+                "model": "m",
+                "cmd_template": [
+                    sys.executable,
+                    "-c",
+                    "import sys; raise SystemExit(0 if sys.argv[1] == 'hello from file' else 1)",
+                ],
+                "prompt_file": str(prompt_ok),
+            },
+            None,
+            30,
+        )
+        check(
+            "prompt_file content is appended as the last argv element",
+            prompt_ok_case["status"] == "passed",
+            prompt_ok_case["status"],
+        )
+        missing = run_one_case(
+            {
+                "case_id": "prompt-file-missing",
+                "executor": "dsh",
+                "model": "m",
+                "cmd_template": [sys.executable, "-c", "raise SystemExit(0)"],
+                "prompt_file": str(prompt_dir / "missing.txt"),
+            },
+            None,
+            30,
+        )
+        check(
+            "missing prompt_file fails without executing",
+            missing["status"] == "failed"
+            and missing["exit_code"] is None
+            and any("does not exist" in n for n in missing["notes"]),
+            str({"status": missing["status"], "notes": missing["notes"]}),
+        )
+        workdir = prompt_dir / "wd"
+        workdir.mkdir()
+        cwd_case = run_one_case(
+            {
+                "case_id": "cwd-ok",
+                "executor": "dsh",
+                "model": "m",
+                "cmd_template": [
+                    sys.executable,
+                    "-c",
+                    "import os, sys; raise SystemExit(0 if os.path.realpath(os.getcwd()) == os.path.realpath(sys.argv[1]) else 1)",
+                    str(workdir),
+                ],
+                "cwd": str(workdir),
+            },
+            None,
+            30,
+        )
+        check(
+            "cwd is used as the child working directory",
+            cwd_case["status"] == "passed",
+            cwd_case["status"],
+        )
+    check(
         "parse_tokens: codex 'tokens used' next-line pattern",
         parse_tokens("codex", "some preamble\ntokens used\n42\nmore text") == 42,
     )
     check(
         "parse_tokens: claude JSON usage object",
-        parse_tokens("claude", json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5}})) == 15,
+        parse_tokens(
+            "claude", json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5}})
+        )
+        == 15,
     )
     detailed_usage = parse_usage(
         "claude",
@@ -1666,25 +2159,41 @@ def run_selftest() -> int:
         and detailed_usage["provider_reported_cost_usd"] == 0.0445,
         str(detailed_usage),
     )
-    check("parse_tokens: unknown executor returns None", parse_tokens("gemini", "tokens used\n42") is None)
+    check(
+        "parse_tokens: unknown executor returns None",
+        parse_tokens("gemini", "tokens used\n42") is None,
+    )
     pi_helper_payload = json.dumps(
         {
             "type": "message_end",
             "message": {
                 "role": "assistant",
                 "model": "deepseek-v4-flash",
-                "usage": {"input": 2, "output": 3, "cacheRead": 5, "cacheWrite": 7, "totalTokens": 17, "cost": {"total": 0.01}},
+                "usage": {
+                    "input": 2,
+                    "output": 3,
+                    "cacheRead": 5,
+                    "cacheWrite": 7,
+                    "totalTokens": 17,
+                    "cost": {"total": 0.01},
+                },
             },
         }
     )
     check("parse_tokens: pi JSONL total", parse_tokens("pi", pi_helper_payload) == 17)
-    check("detect_actual_model: pi JSONL message.model", detect_actual_model("pi", pi_helper_payload) == "deepseek-v4-flash")
+    check(
+        "detect_actual_model: pi JSONL message.model",
+        detect_actual_model("pi", pi_helper_payload) == "deepseek-v4-flash",
+    )
     check(
         "agy is not a dispatch executor",
         "agy" not in VERSION_COMMANDS,
         str(VERSION_COMMANDS),
     )
-    check("parse_tokens: dsh usage stays unavailable", parse_tokens("dsh", "tokens used\n42") is None)
+    check(
+        "parse_tokens: dsh usage stays unavailable",
+        parse_tokens("dsh", "tokens used\n42") is None,
+    )
     check(
         "detect_actual_model: dsh has no fabricated model echo",
         detect_actual_model("dsh", "Gemini 3.5 Flash (Medium)") is None,
@@ -1700,7 +2209,9 @@ def run_selftest() -> int:
     check(
         "detect_actual_model: claude cmd without --output-format json stays unverified even if stdout looks like JSON",
         detect_actual_model(
-            "claude", '{"modelUsage":{"claude-sonnet-5":{}}}', cmd="claude --print -p hi"
+            "claude",
+            '{"modelUsage":{"claude-sonnet-5":{}}}',
+            cmd="claude --print -p hi",
         )
         is None,
     )
@@ -1728,7 +2239,8 @@ def run_selftest() -> int:
     )
     check(
         "_normalize_claude_model_id: does not generically strip dated versions",
-        _normalize_claude_model_id("claude-haiku-4-5-20251001") == "claude-haiku-4-5-20251001",
+        _normalize_claude_model_id("claude-haiku-4-5-20251001")
+        == "claude-haiku-4-5-20251001",
     )
     check(
         "_claude_model_matches: exact string match without needing normalization",
@@ -1736,16 +2248,24 @@ def run_selftest() -> int:
     )
     check(
         "_claude_model_matches: real-world decorations do not cause a false mismatch",
-        _claude_model_matches("claude-opus-4-8", "claude-opus-4-8[1m]", selftest_catalog_data)
-        and _claude_model_matches("claude-haiku-4-5", "claude-haiku-4-5-20251001", selftest_catalog_data),
+        _claude_model_matches(
+            "claude-opus-4-8", "claude-opus-4-8[1m]", selftest_catalog_data
+        )
+        and _claude_model_matches(
+            "claude-haiku-4-5", "claude-haiku-4-5-20251001", selftest_catalog_data
+        ),
     )
     check(
         "_claude_model_matches: a genuinely different model is still flagged as a mismatch",
-        not _claude_model_matches("claude-sonnet-5", "claude-opus-4-8", selftest_catalog_data),
+        not _claude_model_matches(
+            "claude-sonnet-5", "claude-opus-4-8", selftest_catalog_data
+        ),
     )
     check(
         "_claude_model_matches: an unlisted dated version is a mismatch",
-        not _claude_model_matches("claude-haiku-4-5", "claude-haiku-4-5-20251101", selftest_catalog_data),
+        not _claude_model_matches(
+            "claude-haiku-4-5", "claude-haiku-4-5-20251101", selftest_catalog_data
+        ),
     )
 
     # --- account slots: env overrides per case, per-slot quota scope, manifest keeps the name only ---
@@ -1754,62 +2274,169 @@ def run_selftest() -> int:
         slot_config = {
             "schema_version": 1,
             "slots": {
-                "acct2": {"cli": "dsh", "env": {"DSH_HOME": str(tmp_path / "profiles" / "{slot}")}},
-                "acct3": {"cli": "dsh", "env": {"DSH_HOME": str(tmp_path / "profiles" / "{slot}")}},
-                "work": {"cli": "codex", "env": {"CODEX_HOME": str(tmp_path / "codex-work")}},
+                "acct2": {
+                    "cli": "dsh",
+                    "env": {"DSH_HOME": str(tmp_path / "profiles" / "{slot}")},
+                },
+                "acct3": {
+                    "cli": "dsh",
+                    "env": {"DSH_HOME": str(tmp_path / "profiles" / "{slot}")},
+                },
+                "work": {
+                    "cli": "codex",
+                    "env": {"CODEX_HOME": str(tmp_path / "codex-work")},
+                },
             },
         }
-        echo_home = "printf 'dsh_home=%s\\n' \"$DSH_HOME\""
-        quota_cmd2 = "printf 'error: usage_limit reached for this account\\n'; exit 1"
+        echo_home = "printf 'ok\\n'"
+        quota_cmd2 = "printf 'error: usage_limit reached for this account\\n'"
         slot_cases = [
-            {"case_id": "s1-acct2-quota", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
-             "slot": "acct2", "cmd_template": quota_cmd2},
-            {"case_id": "s2-acct2-same-bucket", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
-             "slot": "acct2", "cmd_template": echo_home},
-            {"case_id": "s3-acct3-same-model", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
-             "slot": "acct3", "cmd_template": echo_home},
-            {"case_id": "s4-default-slot", "provider": "xiaomi", "executor": "dsh", "model": "deepseek-flash",
-             "cmd_template": echo_home},
+            {
+                "case_id": "s1-acct2-quota",
+                "provider": "xiaomi",
+                "executor": "dsh",
+                "model": "deepseek-flash",
+                "slot": "acct2",
+                "cmd_template": quota_cmd2,
+            },
+            {
+                "case_id": "s2-acct2-same-bucket",
+                "provider": "xiaomi",
+                "executor": "dsh",
+                "model": "deepseek-flash",
+                "slot": "acct2",
+                "cmd_template": echo_home,
+            },
+            {
+                "case_id": "s3-acct3-same-model",
+                "provider": "xiaomi",
+                "executor": "dsh",
+                "model": "deepseek-flash",
+                "slot": "acct3",
+                "cmd_template": echo_home,
+            },
+            {
+                "case_id": "s4-default-slot",
+                "provider": "xiaomi",
+                "executor": "dsh",
+                "model": "deepseek-flash",
+                "cmd_template": echo_home,
+            },
         ]
         slot_cases_path = tmp_path / "cases.json"
         slot_cases_path.write_text(json.dumps(slot_cases), encoding="utf-8")
         slot_manifest = run_matrix(
-            cases=slot_cases, run_id="selftest-slots", manifest_dir=tmp_path / "manifest",
-            cases_path=slot_cases_path, resume=False, host_ai="selftest-host",
-            skill_source_path=str(Path(__file__).resolve().parents[1]), timeout_seconds=30,
-            catalog_data=None, config=slot_config,
+            cases=slot_cases,
+            run_id="selftest-slots",
+            manifest_dir=tmp_path / "manifest",
+            cases_path=slot_cases_path,
+            resume=False,
+            host_ai="selftest-host",
+            skill_source_path=str(Path(__file__).resolve().parents[1]),
+            timeout_seconds=30,
+            catalog_data=None,
+            config=slot_config,
         )
         sb = {c["case_id"]: c for c in slot_manifest["cases"]}
-        check("slot: case records the slot name", sb["s1-acct2-quota"].get("slot") == "acct2" and sb["s4-default-slot"].get("slot") == "default")
-        check("slot: quota scope is per slot", sb["s1-acct2-quota"].get("quota_scope_key") == "dsh:deepseek-flash@acct2")
-        check("slot: exhausted acct2 defers only acct2", sb["s2-acct2-same-bucket"]["status"] == "pending_quota"
-              and sb["s3-acct3-same-model"]["status"] != "pending_quota", sb["s3-acct3-same-model"]["status"])
-        manifest_text = (tmp_path / "manifest" / "manifest.json").read_text(encoding="utf-8")
-        check("slot: manifest keeps no slot env values", str(tmp_path / "profiles") not in manifest_text)
-        check("slot: default slot has no quota suffix", sb["s4-default-slot"].get("quota_scope_key") == "dsh:deepseek-flash")
+        check(
+            "slot: case records the slot name",
+            sb["s1-acct2-quota"].get("slot") == "acct2"
+            and sb["s4-default-slot"].get("slot") == "default",
+        )
+        check(
+            "slot: quota scope is per slot",
+            sb["s1-acct2-quota"].get("quota_scope_key") == "dsh:deepseek-flash@acct2",
+        )
+        check(
+            "slot: exhausted acct2 defers only acct2",
+            sb["s2-acct2-same-bucket"]["status"] == "pending_quota"
+            and sb["s3-acct3-same-model"]["status"] != "pending_quota",
+            sb["s3-acct3-same-model"]["status"],
+        )
+        manifest_text = (tmp_path / "manifest" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+        check(
+            "slot: manifest keeps no slot env values",
+            str(tmp_path / "profiles") not in manifest_text,
+        )
+        check(
+            "slot: default slot has no quota suffix",
+            sb["s4-default-slot"].get("quota_scope_key") == "dsh:deepseek-flash",
+        )
         expected_home = str(tmp_path / "profiles" / "acct3")
-        env_probe = run_one_case({"case_id": "probe", "executor": "dsh", "model": "m", "slot": "acct3",
-                                  "cmd_template": f"test \"$DSH_HOME\" = {shlex.quote(expected_home)}"},
-                                 None, 30, env=account_slots.apply_env(None, {"DSH_HOME": expected_home}))
-        check("slot: env override reaches the executor process", env_probe["status"] == "passed")
+        env_probe = run_one_case(
+            {
+                "case_id": "probe",
+                "executor": "dsh",
+                "model": "m",
+                "slot": "acct3",
+                "cmd_template": [
+                    sys.executable,
+                    "-c",
+                    "import os, sys; sys.exit(0 if os.environ.get('DSH_HOME') == sys.argv[1] else 1)",
+                    expected_home,
+                ],
+            },
+            None,
+            30,
+            env=account_slots.apply_env(None, {"DSH_HOME": expected_home}),
+        )
+        check(
+            "slot: env override reaches the executor process",
+            env_probe["status"] == "passed",
+        )
         mismatch_blocked = False
         try:
             run_matrix(
-                cases=[{"case_id": "bad", "executor": "dsh", "model": "m", "slot": "work", "cmd_template": "true"}],
-                run_id="selftest-slot-mismatch", manifest_dir=tmp_path / "manifest2", cases_path=slot_cases_path,
-                resume=False, host_ai="selftest-host", skill_source_path="x", timeout_seconds=30, config=slot_config,
+                cases=[
+                    {
+                        "case_id": "bad",
+                        "executor": "dsh",
+                        "model": "m",
+                        "slot": "work",
+                        "cmd_template": "true",
+                    }
+                ],
+                run_id="selftest-slot-mismatch",
+                manifest_dir=tmp_path / "manifest2",
+                cases_path=slot_cases_path,
+                resume=False,
+                host_ai="selftest-host",
+                skill_source_path="x",
+                timeout_seconds=30,
+                config=slot_config,
             )
         except account_slots.SlotError:
             mismatch_blocked = not (tmp_path / "manifest2" / "manifest.json").exists()
-        check("slot: slot of another cli is refused before any case runs", mismatch_blocked)
-        default_cli_slot = run_matrix(
-            cases=[{"case_id": "d1", "executor": "dsh", "model": "m", "cmd_template": echo_home}],
-            run_id="selftest-slot-default", manifest_dir=tmp_path / "manifest3", cases_path=slot_cases_path,
-            resume=False, host_ai="selftest-host", skill_source_path="x", timeout_seconds=30,
-            config=slot_config, default_slot="acct2",
+        check(
+            "slot: slot of another cli is refused before any case runs",
+            mismatch_blocked,
         )
-        check("slot: --slot applies to cases without their own slot",
-              default_cli_slot["cases"][0].get("slot") == "acct2" and "--slot acct2" in default_cli_slot["resume_command"])
+        default_cli_slot = run_matrix(
+            cases=[
+                {
+                    "case_id": "d1",
+                    "executor": "dsh",
+                    "model": "m",
+                    "cmd_template": echo_home,
+                }
+            ],
+            run_id="selftest-slot-default",
+            manifest_dir=tmp_path / "manifest3",
+            cases_path=slot_cases_path,
+            resume=False,
+            host_ai="selftest-host",
+            skill_source_path="x",
+            timeout_seconds=30,
+            config=slot_config,
+            default_slot="acct2",
+        )
+        check(
+            "slot: --slot applies to cases without their own slot",
+            default_cli_slot["cases"][0].get("slot") == "acct2"
+            and "--slot acct2" in default_cli_slot["resume_command"],
+        )
 
     print("=== run_matrix.py selftest ===")
     all_passed = True
@@ -1828,15 +2455,26 @@ def run_selftest() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--cases", help="Path to a cases.json file.")
-    parser.add_argument("--run-id", help="Stable identifier for this run; reused across --resume calls.")
+    parser.add_argument(
+        "--run-id", help="Stable identifier for this run; reused across --resume calls."
+    )
     parser.add_argument(
         "--manifest-dir",
         help="Override the user-state run directory; default is <state>/soia-skills/soia-dev-agent-cli-dispatch/runs/<run-id>.",
     )
-    parser.add_argument("--config", help="Optional private config.yml; default follows SOIA_DEV_AGENT_CLI_DISPATCH_CONFIG_FILE.")
-    parser.add_argument("--resume", action="store_true", help="Resume a previous run in the same configured or explicit state directory.")
+    parser.add_argument(
+        "--config",
+        help="Optional private config.yml; default follows SOIA_DEV_AGENT_CLI_DISPATCH_CONFIG_FILE.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume a previous run in the same configured or explicit state directory.",
+    )
     parser.add_argument(
         "--host-ai",
         default=None,
@@ -1847,7 +2485,10 @@ def main() -> int:
         "--slot",
         help="Account slot for cases without their own `slot` (declared in the private config); omit for the default login.",
     )
-    parser.add_argument("--catalog", help="Override path to model-catalog.yml for api_equivalent_cost estimates.")
+    parser.add_argument(
+        "--catalog",
+        help="Override path to model-catalog.yml for api_equivalent_cost estimates.",
+    )
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
 
@@ -1857,7 +2498,11 @@ def main() -> int:
     if not (args.cases and args.run_id):
         parser.error("--cases and --run-id are required unless --selftest is used")
 
-    config_path = Path(args.config).expanduser() if args.config else resolve_storage.default_config_path()
+    config_path = (
+        Path(args.config).expanduser()
+        if args.config
+        else resolve_storage.default_config_path()
+    )
     try:
         config = resolve_storage.load_config(config_path)
     except ValueError as exc:
@@ -1875,13 +2520,20 @@ def main() -> int:
         return 2
 
     skill_root = Path(__file__).resolve().parents[1]
-    catalog_path = Path(args.catalog) if args.catalog else skill_root / "references" / "model-catalog.yml"
+    catalog_path = (
+        Path(args.catalog)
+        if args.catalog
+        else skill_root / "references" / "model-catalog.yml"
+    )
     catalog_data = None
     if catalog_path.is_file():
         try:
             catalog_data = catalog_lib.load_catalog(catalog_path)
         except catalog_lib.CatalogError as exc:
-            print(f"WARN: failed to load catalog for cost estimates: {exc}", file=sys.stderr)
+            print(
+                f"WARN: failed to load catalog for cost estimates: {exc}",
+                file=sys.stderr,
+            )
 
     config_values = resolve_storage.effective_env(config)
     host_ai = args.host_ai or config_values.get("SOIA_HOST_AI") or "unknown"

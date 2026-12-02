@@ -19,6 +19,23 @@
 
 ### 1. 批处理写入（常见默认候选）
 
+`run_matrix.py` case（argv，不经 shell；工作目录用 `cwd`，不要 `cd … &&`）：
+
+```yaml
+cmd_template:
+  - kimi
+  - -m
+  - kimi-k2.6
+  - -y
+  - --skills-dir
+  - <your-skills-dir>
+  - -p
+prompt_file: <prompt-file>
+cwd: <workdir>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 kimi -w <workdir> -m kimi-k2.6 --thinking --skills-dir <your-skills-dir> \
      --print --final-message-only \
@@ -32,6 +49,23 @@ kimi -w <workdir> -m kimi-k2.6 --thinking --skills-dir <your-skills-dir> \
 - 已在 prompt 中列明验证命令和回写目标。
 
 ### 2. plan-only 只读评审
+
+`run_matrix.py` case：
+
+```yaml
+cmd_template:
+  - kimi
+  - -m
+  - kimi-k2.6
+  - --plan
+  - --skills-dir
+  - <your-skills-dir>
+  - -p
+prompt_file: <review-prompt-file>
+cwd: <workdir>
+```
+
+终端手敲（不是 `cmd_template`）：
 
 ```bash
 kimi -w <workdir> -m kimi-k2.6 --thinking --skills-dir <your-skills-dir> \

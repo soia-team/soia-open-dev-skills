@@ -52,6 +52,19 @@ gemini -p "Analyze this codebase and propose a refactor plan"
 
 ### 2b. 一次性编码任务（需要写文件时的推荐做法）
 
+`run_matrix.py` case：`--yolo` 写在 `-p` 之前，`prompt_file` 追加为最后一个参数（`-p` 的值）：
+
+```yaml
+cmd_template:
+  - gemini
+  - --yolo
+  - -p
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 gemini -p "$(cat "${TMPDIR:-/tmp}/soia-dev-agent-cli-dispatch/<task-id>/prompt.txt")" --yolo
 ```

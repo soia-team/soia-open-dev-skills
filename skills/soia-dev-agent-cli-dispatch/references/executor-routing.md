@@ -5,6 +5,7 @@
 ## 执行器派发决策树
 
 > 模型名称、版本号和档位命名仅供参考，以各 CLI 的 `--version` / `models` / `--help` 实际输出为准。
+> 树里的 `cd <wt> &&`、`"$(< …)"` 是给人在终端里对照的简写，不是 `run_matrix.py` 的 `cmd_template`。矩阵 case 用 argv + `prompt_file` + `cwd`，见 `references/dispatch-contract.md`。
 
 ```
 任务类型判断

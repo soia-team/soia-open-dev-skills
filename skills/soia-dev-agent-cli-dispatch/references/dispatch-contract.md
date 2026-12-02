@@ -36,8 +36,12 @@
 | `dispatch_role` | 否 | 本次调用在协作结构中的角色：`coordinator` \| `executor` \| `verifier` \| `reviewer` \| `adversary` \| `mechanical`。缺省表示未声明角色，不触发任何角色门禁；`reviewer` 触发下方 Independence Gate |
 | `executor_model` | 条件 | 被审实现者所用模型。`dispatch_role=reviewer` 时**必填**（见 Independence Gate）；其他角色不需要 |
 | `quota_scope_key` | 否 | case 级额度封锁键：预检 `quota_observations[].bucket` 对应的桶名（无桶名时用 `executor:model`）。`scripts/run_matrix.py` 用它做 `blocked_quota` 封锁，缺省回退 `executor:model`；填了它，同一 provider 下别的桶不会被连带跳过 |
-| `cmd_template` | 是 | 实际执行的 shell 命令（已按「Prompt 注入防护」写好 temp 文件引用） |
+| `cmd_template` | 是 | 实际执行的 argv：字符串经 `shlex.split`（posix、comments），或已展开的 list。`scripts/run_matrix.py` **不经 shell** 调用。提示词文件用 `prompt_file`，不要把 `"$(cat …)"` 写进本字段。字符串模板拆出的 argv 里若出现命令替换（`$(`、反引号）、变量展开（`$NAME`、`${`）或独立的 shell 控制符（`|`、`||`、`&&`、`;`、`>`、`>>`、`<`、`2>&1` 等），该 case 记 `failed` 且不执行。list 模板视为已展开，不做这项检查。 |
+| `prompt_file` | 否 | UTF-8 文件，内容原样追加为最后一个 argv 元素。文件不存在或为空则 case `failed`、不执行。脚本不自动插入 `--`；CLI 需要 `--` 时写在 `cmd_template` 末尾。 |
+| `cwd` | 否 | 子进程工作目录，替代 `cd <dir> &&`。不是已存在的目录则 `failed`、不执行。 |
 | `timeout_seconds` | 否 | 默认 600 秒（见 `scripts/run_matrix.py --timeout-seconds`） |
+
+各执行器 reference 里仍可能出现给人在终端里手敲的 shell 一行（`$(cat …)`、`cd <dir> &&`）。那些不是 `run_matrix.py` 的 `cmd_template`。拷进 cases.json 前改成 argv（字符串或 list）+ `prompt_file` + `cwd`。
 
 **输出字段：**
 

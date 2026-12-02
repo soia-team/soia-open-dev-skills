@@ -14,6 +14,18 @@
 
 #### 1. 一次性批处理
 
+`run_matrix.py` case：
+
+```yaml
+cmd_template:
+  - opencode
+  - run
+prompt_file: <prompt-file>
+cwd: /path/to/project
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 cd /path/to/project
 opencode run "$(cat "${TMPDIR:-/tmp}/soia-dev-agent-cli-dispatch/<task-id>/prompt.txt")"
@@ -84,6 +96,17 @@ opencode web
 ### 推荐命令模板
 
 #### 1. 一次性批处理
+
+`run_matrix.py` case：
+
+```yaml
+cmd_template:
+  - qwen
+prompt_file: <prompt-file>
+cwd: /path/to/project
+```
+
+终端手敲（不是 `cmd_template`）：
 
 ```bash
 cd /path/to/project

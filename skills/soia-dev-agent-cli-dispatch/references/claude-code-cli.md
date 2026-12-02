@@ -153,6 +153,42 @@ claude --permission-mode auto --print --output-format json "Review this diff and
 
 ### 2.1 从文件安全传入长 prompt（推荐）
 
+`run_matrix.py` 优先把包装脚本写成 argv（脚本自己读 `--prompt-file`，不要再用 case 的 `prompt_file` 把正文追加进去）：
+
+```yaml
+cmd_template:
+  - python3
+  - scripts/run_claude_prompt.py
+  - --prompt-file
+  - <prompt-file>
+  - --tools
+  - Read,Grep,Glob
+  - --model
+  - <model-id>
+  - --effort
+  - high
+  - --output-format
+  - json
+cwd: <project-path>
+```
+
+脚本通过 stdin 传 prompt，正文不会进入 shell 插值、命令行参数或进程列表；`--permission-mode` 默认 `auto`，可显式覆盖。若不用脚本、把文件内容作为 Claude 的位置参数，`run_matrix.py` 把 `--` 写在 `cmd_template` 末尾，由 `prompt_file` 追加正文（脚本不自动加 `--`）：
+
+```yaml
+cmd_template:
+  - claude
+  - --permission-mode
+  - auto
+  - --print
+  - --output-format
+  - json
+  - --
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 python3 scripts/run_claude_prompt.py \
   --prompt-file <prompt-file> \
@@ -161,8 +197,6 @@ python3 scripts/run_claude_prompt.py \
   --effort high \
   --output-format json
 ```
-
-脚本通过 stdin 传 prompt，正文不会进入 shell 插值、命令行参数或进程列表；`--permission-mode` 默认 `auto`，可显式覆盖。若不用脚本而把文件内容作为位置参数传给 Claude，必须加参数终止符：
 
 ```bash
 claude --permission-mode auto --print --output-format json -- \
@@ -201,6 +235,6 @@ claude --continue
 - `--permission-mode auto` 是默认：常规操作免确认，危险操作自动回退询问；`--permission-mode bypassPermissions` 只在你已经明确接受该工作目录的改动风险时使用。
 - 若任务只需要分析，不应默认放大到可编辑会话。
 - 若要结构化消费输出，必须显式带 `--output-format`。
-- 从文件传入 prompt 时优先用 `scripts/run_claude_prompt.py`；不得用缺少 `--` 的 `"$(cat prompt.txt)"` 位置参数写法。
+- 从文件传入 prompt 时优先用 `scripts/run_claude_prompt.py`；`run_matrix.py` 不得把 `"$(cat prompt.txt)"` 写进 `cmd_template`。位置参数写法必须在模板里自带 `--`，再由 `prompt_file` 追加正文。
 - `--output-format json` 会在长任务结束时一次性返回结果，数分钟无 stdout 不等于卡死。设置足够的 timeout（脚本默认 900 秒），并用进程存活/CPU/最终 exit code 判断，不要仅因暂时无输出重复派发。
 - `--tools Read,Grep,Glob` 只限制模型可调用的工具，不能禁用 Claude Code 本机 hooks。hooks 仍可能写会话日志；要求“文件系统零写入”时，应先检查 hooks，在中性工作目录运行，并对调用前后 `git status` 做差分，不能只凭 tool allowlist 声称完全只读。

@@ -63,6 +63,21 @@ patch 文件是顶层 YAML 数组，两个 patch 项按插件 id 定位：`llm-p
 
 ### 1. headless 单次派发（本地端点）
 
+`run_matrix.py` case（argv，不经 shell）。`OPENAI_API_KEY` 走槽位 env，不写进 `cmd_template`：
+
+```yaml
+cmd_template:
+  - dsh
+  - --profile
+  - headless
+  - --patch
+  - <patch-file>
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 command -v dsh >/dev/null || { echo "CLI missing: dsh" >&2; exit 9; }
 cd <project-path>

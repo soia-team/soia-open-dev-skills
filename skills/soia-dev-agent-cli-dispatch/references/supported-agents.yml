@@ -2,11 +2,11 @@
 # This is not a credential file. Keep mutable support facts here; prose should link here instead of copying the matrix.
 schema_version: 1
 config_template: assets/config.example.yml
-updated_at: "2026-11-30"
+updated_at: "2026-12-02"
 skill:
   name: soia-dev-agent-cli-dispatch
   display_name: "Dev Agent CLI Dispatch"
-  version: "2.8.0"
+  version: "2.9.0"
   purpose: "将编码、审查、分析、研究、文档和内容任务派发给外部 AI CLI，支持同一 CLI 多账号槽位，并回传模型、用量与成本证据。"
   triggers: [派活给外部 AI, 调用 DeepCode/Pi, 多 CLI 派发, 多账号/切换账号]
 usage:

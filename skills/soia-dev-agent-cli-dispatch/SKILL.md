@@ -3,9 +3,9 @@ name: soia-dev-agent-cli-dispatch
 description: 派任务给外部 AI CLI 进程并核验模型、额度与产物；支持同一 CLI 多账号槽位。宿主内置 subagent 不用本技能。触发：派给 Codex/Pi 等外部 CLI、多账号/切换账号、看额度
 dependencies:
   optional: [soia-meta-sync-skills]
-version: 2.8.0
+version: 2.9.0
 created_at: 2026-07-10 11:28:32
-updated_at: 2026-11-30 18:05:32
+updated_at: 2026-12-02 20:55:00
 created_by: claude opus 4.6
 updated_by: grok 4.6
 ---

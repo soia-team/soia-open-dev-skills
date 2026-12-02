@@ -11,6 +11,24 @@
 
 ## 推荐命令模板
 
+`run_matrix.py` 捕获 stdout，不要把 `>` 重定向写进 `cmd_template`。`-p` 放在最后，以便 `prompt_file` 追加为它的值：
+
+```yaml
+cmd_template:
+  - qodercli
+  - --model
+  - <name-from-list-models>
+  - -o
+  - json
+  - --permission-mode
+  - <mode>
+  - -p
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 cd <project-path>
 qodercli -p "$(cat "${TMPDIR:-/tmp}/soia-dev-agent-cli-dispatch/<task-id>/prompt.txt")" \

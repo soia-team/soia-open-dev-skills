@@ -25,6 +25,21 @@ PROMPT_EOF
 
 ### 1. 标准受控执行
 
+Pi 要的是 `@<path>`，不是文件正文。`run_matrix.py` 不要用 `prompt_file` 字段（那会把内容追加为最后一个参数）：
+
+```yaml
+cmd_template:
+  - pi
+  - -p
+  - --mode
+  - json
+  - --no-session
+  - "@<prompt-file>"
+cwd: <project-path>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 command -v pi >/dev/null || { echo "CLI missing: pi" >&2; exit 9; }
 cd <project-path>
@@ -32,6 +47,10 @@ pi -p --mode json --no-session "@$prompt_file"
 ```
 
 ### 2. 固定 Provider、模型与推理深度
+
+`run_matrix.py` case 在第 1 节 argv 上加 `--provider` / `--model` / `--thinking`，最后一项仍是 `"@<prompt-file>"`，`cwd` 为项目目录。
+
+终端手敲（不是 `cmd_template`）：
 
 ```bash
 cd <project-path>
@@ -43,6 +62,10 @@ pi -p --mode json --no-session \
 ```
 
 ### 3. 纯文本任务，不开放工具
+
+`run_matrix.py` case 在第 2 节 argv 上加 `--no-tools`。
+
+终端手敲（不是 `cmd_template`）：
 
 ```bash
 cd <project-path>

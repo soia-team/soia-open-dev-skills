@@ -13,14 +13,24 @@
 
 ## 派发模板
 
+`run_matrix.py` case（argv，不经 shell）：
+
+```yaml
+cmd_template:
+  - deepcode
+  - -p
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+`prompt_file` 应是按 task-id 隔离的 UTF-8 文件。终端预检与手敲（不是 `cmd_template`）：
+
 ```bash
 command -v deepcode >/dev/null || { echo "CLI missing: deepcode" >&2; exit 9; }
 deepcode --version
 cd <project-path>
 deepcode -p "$(< "${PROMPT_FILE}")"
 ```
-
-`PROMPT_FILE` 应是按 task-id 隔离的 UTF-8 文件；不要把长 prompt 直接拼进未转义的 shell 字符串。
 
 ## 适用任务
 

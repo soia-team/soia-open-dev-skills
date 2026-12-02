@@ -102,6 +102,24 @@ codex exec "Implement the approved patch and explain the changes"
 
 ### 3. 去沙箱全权限（常见默认候选）
 
+`run_matrix.py` case（argv，不经 shell）：
+
+```yaml
+cmd_template:
+  - codex
+  - exec
+  - -m
+  - <model>
+  - -c
+  - model_reasoning_effort=high
+  - --dangerously-bypass-approvals-and-sandbox
+  - --skip-git-repo-check
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 codex exec -m <model> -c model_reasoning_effort="high" \
   --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
@@ -127,6 +145,10 @@ codex review -c model="<model>" -c model_reasoning_effort="high" --base main
 
 ### 5. 新增 / 难任务 / 高风险变更
 
+`run_matrix.py` case 与第 3 节相同：`cmd_template` 为 argv list，`prompt_file` 追加提示词，`cwd` 为项目目录。
+
+终端手敲（不是 `cmd_template`）：
+
 ```bash
 codex exec -m <model> -c model_reasoning_effort="high" \
   --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
@@ -141,6 +163,8 @@ codex exec -m <model> -c model_reasoning_effort="high" \
 ## 非 git 目录
 
 有些项目根目录本身不是 git repo（例如某些多仓库编排层的根目录，或临时工作区）。执行 `codex exec` 时，若报错 `Not inside a trusted directory`，可以加 `--skip-git-repo-check` 绕过检查：
+
+`run_matrix.py` case 在第 3 节模板上加 `--skip-git-repo-check`（若尚未包含）。终端手敲（不是 `cmd_template`）：
 
 ```bash
 codex exec -m <model> -c model_reasoning_effort="high" \
@@ -204,7 +228,23 @@ HTTP 回环、端口监听或依赖起本地服务的验证任务在该沙箱中
 ## Prompt 注入防护
 
 含单引号、特殊字符的 prompt **不能**直接嵌入 `bash -c "..."` 或 `"..."` 参数，否则 shell 解析会崩溃。
-**必须**先写 temp 文件，再用命令替换传入：
+**必须**先写 temp 文件。`run_matrix.py` 用 `prompt_file` 把文件内容追加为最后一个 argv，不要把 `"$(cat …)"` 写进 `cmd_template`：
+
+```yaml
+cmd_template:
+  - codex
+  - exec
+  - -m
+  - <model>
+  - -c
+  - model_reasoning_effort=high
+  - --dangerously-bypass-approvals-and-sandbox
+  - --skip-git-repo-check
+prompt_file: <prompt-file>
+cwd: <project-path>
+```
+
+在终端里手敲时仍可先写文件再用 `$(cat …)`（那不是 `cmd_template`）：
 
 ```bash
 # 1. 把 prompt 写入临时文件（按任务 ID 隔离，避免多任务冲突）
@@ -213,7 +253,7 @@ cat > "${TMPDIR:-/tmp}/soia-dev-agent-cli-dispatch/task-01/prompt.txt" << 'PROMP
 你的 prompt 内容，可以包含任意引号和特殊字符...
 PROMPT_EOF
 
-# 2. 用 $() 传入 codex
+# 2. 终端手敲：用 $() 传入 codex
 codex exec -m <model> -c model_reasoning_effort="high" \
   --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
   "$(cat "${TMPDIR:-/tmp}/soia-dev-agent-cli-dispatch/task-01/prompt.txt")"

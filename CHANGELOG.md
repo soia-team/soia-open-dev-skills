@@ -3,6 +3,16 @@
 本文件由 soia-meta-skill-release 在每次正式发版时自动更新，与 GitHub Release 同源；
 更早的版本演进见 git 提交历史与 GitHub Releases。
 
+## v2.14.0 — 2026-12-02
+
+dispatch：矩阵脚本不再经 shell 执行（技能 2.9.0）。字符串模板里若还带命令替换、变量展开或独立的 shell 操作符，该用例直接记为失败、不执行；提示词文件与工作目录改用 `prompt_file`、`cwd` 两个字段
+
+## 修复
+- fix(dispatch): run matrix cases as argv without a shell; refuse shell syntax in string templates; add prompt_file and cwd (2.9.0) (#174)
+
+## 维护
+- chore(release): open next train after v2.13.0 (#173)
+
 ## v2.13.0 — 2026-11-30
 
 dispatch：下线 agy 命令行派发通道（技能 2.8.0）。agy 无头调用容易触发账号风控；Antigravity 改走桌面端或经支持 ACP 的宿主应用驱动
